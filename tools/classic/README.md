@@ -159,11 +159,19 @@ must be identical. A failing source-identity or simulation-provenance check
 stops before TimeQuest. `recheck_run` activates the Quartus job independently
 of the fresh-build `quartus` checkbox. The full recheck workflow must pass.
 
-The restore/orchestration guards passed 21 synthetic fixtures, including
+The restore/orchestration guards passed 23 synthetic fixtures, including
 negative archive/input/provenance cases. Mock commands establish the expected
 STA-to-gate-to-assembler order only. Relocation of a real Quartus database and
 standalone assembly remain unproved until the first real recheck; an error
-preserves the evidence and does not silently trigger a new fit.
+preserves the evidence and does not silently trigger a new fit. Both real
+`cf8cdac` FX68K/Nuked archives passed structural and complete source-hash
+validation. The only observed source-file rewrite was the QSF: Quartus updated
+its Standard/Lite version annotation and removed the redundant multicorner
+`OFF` already overridden by the staged `ON`. Only that exact, version-specific
+transformation or an unchanged staged QSF is accepted. The restorer preserves
+the actual fitted QSF and records all three QSF hashes and the transformation.
+Archive verification and extraction follow physical member order to avoid
+repeated decompression of a large database.
 
 ## Primary references
 

@@ -40,7 +40,9 @@ class RestoreFixtures(unittest.TestCase):
         root.mkdir(); artifact.mkdir(); work.mkdir()
         files = {
             'AmigaClassic.qpf': 'PROJECT_REVISION = "AmigaClassic"\n',
-            'AmigaClassic.qsf': 'set_global_assignment -name TOP_LEVEL_ENTITY top\n',
+            'AmigaClassic.qsf': ('set_global_assignment -name TOP_LEVEL_ENTITY top\n'
+                                'set_global_assignment -name LAST_QUARTUS_VERSION "17.0.2 Standard Edition"\n'
+                                'set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS OFF\n'),
             'classic.qip': 'set_global_assignment -name VERILOG_FILE rtl/top.v\n',
             'rtl/top.v': 'module top; endmodule\n',
             'rtl/ucode.mem': '0123\n',
@@ -214,6 +216,34 @@ else: sys.exit('UNEXPECTED compile/flow command')
     def test_qsf_override_is_checked(self):
         self.rewrite_archive(lambda es:[(m,b+b'# tampered\n' if m.name=='project/AmigaClassic.qsf' else b) for m,b in es])
         self.rejected('Staged QSF checksum')
+
+    def quartus_qsf_rewrite(self, extra=lambda data:data):
+        def change(entries):
+            result=[]
+            for info,data in entries:
+                if info.name=='project/AmigaClassic.qsf':
+                    data=data.replace(b'"17.0.2 Standard Edition"',b'"17.0.2 Lite Edition"')
+                    data=data.replace(b'set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS OFF\n',b'')
+                    data=extra(data)
+                result.append((info,data))
+            return result
+        self.rewrite_archive(change)
+
+    def test_observed_quartus_qsf_rewrite_preserves_fitted_bytes_and_provenance(self):
+        self.quartus_qsf_rewrite()
+        with tarfile.open(str(self.artifact/'quartus-project.tar.gz'),'r:gz') as archive:
+            fitted=archive.extractfile('project/AmigaClassic.qsf').read()
+        result=self.run_restore()
+        self.assertEqual((self.out/'project/AmigaClassic.qsf').read_bytes(),fitted)
+        proof=result['fit']['qsf_identity']
+        self.assertNotEqual(proof['staged_sha256'],proof['fitted_sha256'])
+        self.assertEqual(proof['fitted_sha256'],hashlib.sha256(fitted).hexdigest())
+        self.assertEqual(proof['transformation'],
+                         'quartus_17_0_2_build_602_standard_to_lite_metadata_and_shadowed_multicorner_off_removal')
+
+    def test_qsf_rewrite_does_not_allow_any_additional_assignment_change(self):
+        self.quartus_qsf_rewrite(lambda data:data.replace(b'TOP_LEVEL_ENTITY top',b'TOP_LEVEL_ENTITY other'))
+        self.rejected('not the documented Quartus rewrite')
 
     def test_partial_fit_rejected(self):
         self.rewrite_archive(lambda es:[(m,b.replace(b'Successful',b'Failed') if m.name.endswith('.fit.summary') else b) for m,b in es])

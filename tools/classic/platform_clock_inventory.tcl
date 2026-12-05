@@ -4,12 +4,14 @@
 # clock-checks.rpt, then call classic_platform_clock_inventory $report_dir.
 # This does not create clocks, apply exceptions, or change the timing netlist.
 # A successful inventory is evidence for review, not external-I/O timing signoff.
+# HPS pin roots and internal-node arcs are topology exports only. They do not
+# automatically justify any no_clock waiver or validate HPS internal timing.
 # A missing/ambiguous node, unexpected atom, or unproved clock route throws an
 # error. Partial TSVs are retained; platform-clock-complete.tsv is absent.
 #
 # Quartus Prime 17.0 primary API documentation (all under the same prefix):
 # https://resources.altera.com/quartushelp/17.0/tafs/tafs/
-#   tcl_pkg_sta_ver_1.0_cmd_get_node_info.htm       (-cell, -clock_edges)
+#   tcl_pkg_sta_ver_1.0_cmd_get_node_info.htm       (-cell, all four edge lists)
 #   tcl_pkg_sta_ver_1.0_cmd_get_cell_info.htm       (-wysiwyg_type, -buried_regs)
 #   tcl_pkg_sta_ver_1.0_cmd_get_pin_info.htm        (-suffix, -is_clock_pin)
 #   tcl_pkg_sta_ver_1.0_cmd_get_edge_info.htm       (-src, -dst)
@@ -18,18 +20,29 @@
 #   tcl_pkg_sta_ver_1.0_cmd_report_clock_transfers.htm
 #   tcl_pkg_sta_ver_1.0_cmd_report_sdc.htm
 #   tcl_pkg_sta_ver_1.0_cmd_write_sdc.htm
-#   tcl_pkg_sdc_ext_ver_1.0_cmd_get_fanins.htm      (-clock, -stop_at_clocks, -through)
+#   tcl_pkg_sdc_ext_ver_1.0_cmd_get_fanins.htm      (-clock, -through)
 #   tcl_pkg_sdc_ext_ver_1.0_cmd_get_fanouts.htm
 #   tcl_pkg_sdc_ext_ver_1.0_cmd_get_registers.htm
 #   tcl_pkg_sdc_ver_1.5_cmd_get_cells.htm           (-hierarchical)
 #   tcl_pkg_sdc_ver_1.5_cmd_get_pins.htm            (-compatibility_mode)
 # No get_clocks -of_objects or get_register_info -clock is available in 17.0.
+# The web 17.0 help also describes -stop_at_clocks, but the installed 17.0.2
+# Lite executable rejects it. Only its observed supported options are used.
+# Unbounded fanins are NOT assumed to stop at generated-clock target nodes.
 
 namespace eval ::classic_platform_clocks {
     variable streams {}
     variable cell_cache {}
     variable target_clocks {}
     variable failures {}
+    variable endpoint_cache {}
+    variable hps_edge_nodes {}
+    variable hps_edge_total 0
+    variable hps_edge_counted 0
+    variable hps_isolated 0
+    variable hps_extras_counted 0
+    variable hps_common_connected 0
+    variable hps_detail_limit 100000
 }
 
 proc ::classic_platform_clocks::row {stream fields} {
@@ -40,9 +53,9 @@ proc ::classic_platform_clocks::row {stream fields} {
     puts [dict get $streams $stream] [join $fields "\t"]
 }
 
-proc ::classic_platform_clocks::open_report {directory name header} {
+proc ::classic_platform_clocks::open_report {directory name header {prefix platform-clock}} {
     variable streams
-    set channel [open [file join $directory "platform-clock-$name.tsv"] w]
+    set channel [open [file join $directory "$prefix-$name.tsv"] w]
     dict set streams $name $channel
     row $name $header
 }
@@ -79,6 +92,21 @@ proc ::classic_platform_clocks::unproved {name reason} {
     variable failures
     lappend failures [list $name $reason]
     row unresolved [list $name $reason]
+}
+
+proc ::classic_platform_clocks::export_fanin_help {directory} {
+    set channel [open [file join $directory platform-clock-get-fanins-help.txt] w]
+    puts $channel "Command: get_fanins -long_help"
+    puts $channel "The command's returned text is recorded below. Any direct console output"
+    puts $channel "is also preserved in timing.log between CLASSIC_GET_FANINS_HELP markers."
+    puts "CLASSIC_GET_FANINS_HELP_BEGIN"
+    set failed [catch {get_fanins -long_help} result]
+    puts $channel "Return code: $failed"
+    puts $channel $result
+    if {$result ne ""} { puts $result }
+    puts "CLASSIC_GET_FANINS_HELP_END"
+    close $channel
+    if {$failed} { unproved get_fanins "Could not export installed get_fanins help" }
 }
 
 # Export the constraints currently loaded in the timing engine. Expansion is
@@ -192,14 +220,17 @@ proc ::classic_platform_clocks::singleton {kind node name} {
     return $collection
 }
 
-# Root clocks are identified by their actual target node IDs, not name guesses.
-# Non-clock fanins are written with an empty clock_name and make proof fail.
+# Terminal fanins are compared with actual clock target IDs, never name guesses.
+# Lite 17.0.2 has no stop-at-clocks option: a traversal may continue through a
+# generated-clock target and reach an earlier root or a hard-IP model register.
+# Such a result is retained as observed; it must not be relabelled as the
+# intervening generated clock. Unmatched fanins have an empty clock_name.
 proc ::classic_platform_clocks::clock_roots {owner route collection {through ""}} {
     variable target_clocks
     if {$through eq ""} {
-        set roots [get_fanins -clock -stop_at_clocks $collection]
+        set roots [get_fanins -clock $collection]
     } else {
-        set roots [get_fanins -clock -stop_at_clocks \
+        set roots [get_fanins -clock \
             -through [list [literal_pattern $through]] $collection]
     }
     set names {}
@@ -223,6 +254,178 @@ proc ::classic_platform_clocks::clock_roots {owner route collection {through ""}
         unmapped $unmapped]
 }
 
+# The two non-stopping traversals are exported separately. Starting at a cell input pin is
+# different from starting at a register: there is no final register clock edge
+# to traverse. Do not silently substitute one mode for the other.
+proc ::classic_platform_clocks::hps_pin_roots {pin name collection mode} {
+    variable target_clocks
+    if {$mode eq "clock"} {
+        set roots [get_fanins -clock $collection]
+    } elseif {$mode eq "all"} {
+        set roots [get_fanins $collection]
+    } else { error "Unknown HPS pin traversal: $mode" }
+    set root_ids {}
+    set clock_names {}
+    set unmapped 0
+    foreach_in_collection root $roots {
+        lappend root_ids $root
+        set root_name [get_node_info -name $root]
+        set root_type [get_node_info -type $root]
+        if {[dict exists $target_clocks $root]} {
+            foreach clock [dict get $target_clocks $root] {
+                lappend clock_names $clock
+                row hps-clock-roots [list $pin $name $mode $root $root_name $root_type $clock]
+            }
+        } else {
+            incr unmapped
+            row hps-clock-roots [list $pin $name $mode $root $root_name $root_type ""]
+        }
+    }
+    return [list [llength [lsort -unique $root_ids]] \
+        [llength [lsort -unique $clock_names]] $unmapped]
+}
+
+proc ::classic_platform_clocks::hps_clock_pins {cells} {
+    if {[llength $cells] != 1} {
+        unproved f2sdram "Expected exactly one fitted F2SDRAM cell for pin evidence"
+        return
+    }
+    set cell [lindex $cells 0]
+    set data [cell_data $cell]
+    if {[dict get $data type] ne "cyclonev_hps_interface_fpga2sdram"} {
+        unproved [dict get $data name] "Unexpected WYSIWYG type for F2SDRAM pin evidence"
+        return
+    }
+    set index {}
+    foreach_in_collection pin [get_cell_info -pins $cell] {
+        dict lappend index [get_pin_info -suffix $pin] $pin
+    }
+    foreach suffix {cmd_port_clk_0 cmd_port_clk_1 cmd_port_clk_2 \
+                    rd_clk_0 rd_clk_1 rd_clk_2 rd_clk_3 \
+                    wr_clk_0 wr_clk_1 wr_clk_2 wr_clk_3} {
+        if {![dict exists $index $suffix] || [llength [dict get $index $suffix]] != 1} {
+            unproved [dict get $data name] "Missing/ambiguous F2SDRAM clock pin: $suffix"
+            continue
+        }
+        set pin [lindex [dict get $index $suffix] 0]
+        set name [get_pin_info -name $pin]
+        set input [get_pin_info -is_in_pin $pin]
+        set output [get_pin_info -is_out_pin $pin]
+        set clock_pin [get_pin_info -is_clock_pin $pin]
+        if {[get_pin_info -parent_cell $pin] ne $cell || !$input || $output} {
+            unproved $name "F2SDRAM pin host/direction differs from the expected input"
+        }
+        set collection [singleton pin $pin $name]
+        set clock_result [hps_pin_roots $pin $name $collection clock]
+        set all_result [hps_pin_roots $pin $name $collection all]
+        row hps-clock-pins [concat [list $cell [dict get $data name] [dict get $data type] \
+            $pin $name $suffix $input $output $clock_pin] $clock_result $all_result]
+        # Preserve unexpected/empty roots for review. In particular, do not
+        # infer an expected root from the HDL name, or accept a port here.
+    }
+}
+
+# Count every no_clock node before deciding whether the edge detail is small
+# enough to export. This avoids silently truncating a large hard-IP model.
+proc ::classic_platform_clocks::hps_node_counts {node name cell data extra clock_count} {
+    variable hps_edge_nodes
+    variable hps_edge_total
+    variable hps_edge_counted
+    variable hps_isolated
+    variable hps_extras_counted
+    variable hps_common_connected
+    set counts [dict create clock $clock_count]
+    foreach kind {synch asynch fanout} {
+        dict set counts $kind [llength [get_node_info -${kind}_edges $node]]
+    }
+    set total 0
+    dict for {kind count} $counts { incr total $count }
+    set isolated [expr {$total == 0}]
+    row hps-no-clock-counts [list $node $name $cell [dict get $data name] [dict get $data type] \
+        $extra $clock_count [dict get $counts synch] [dict get $counts asynch] \
+        [dict get $counts fanout] $isolated]
+    incr hps_edge_counted
+    if {$extra} { incr hps_extras_counted }
+    if {$isolated} { incr hps_isolated }
+    if {!$isolated && !$extra} { incr hps_common_connected }
+    if {$extra || !$isolated} {
+        dict set hps_edge_nodes $node [dict create name $name counts $counts]
+        incr hps_edge_total $total
+    }
+}
+
+proc ::classic_platform_clocks::edge_endpoint {node} {
+    variable endpoint_cache
+    if {![dict exists $endpoint_cache $node]} {
+        set name [get_node_info -name $node]
+        set type [get_node_info -type $node]
+        set suffix ""
+        if {$type eq "port"} {
+            # A top-level port has no containing fitted atom or pin suffix.
+            set cell ""
+            set cell_name ""
+            set cell_type ""
+        } else {
+            if {$type eq "pin"} {
+                set cell [get_pin_info -parent_cell $node]
+                set suffix [get_pin_info -suffix $node]
+            } else {
+                set cell [get_node_info -cell $node]
+            }
+            set data [cell_data $cell]
+            set cell_name [dict get $data name]
+            set cell_type [dict get $data type]
+        }
+        dict set endpoint_cache $node [list $node $name $type $cell $cell_name $cell_type $suffix]
+    }
+    return [dict get $endpoint_cache $node]
+}
+
+proc ::classic_platform_clocks::hps_node_details {} {
+    variable hps_edge_nodes
+    variable hps_edge_total
+    variable hps_edge_counted
+    variable hps_isolated
+    variable hps_extras_counted
+    variable hps_common_connected
+    variable hps_detail_limit
+    foreach {key value} [list no_clock_nodes_counted $hps_edge_counted \
+        known_extras_counted $hps_extras_counted isolated_nodes $hps_isolated \
+        connected_common_nodes $hps_common_connected \
+        detail_nodes [dict size $hps_edge_nodes] \
+        detail_edges_expected $hps_edge_total detail_edge_limit $hps_detail_limit] {
+        row hps-no-clock-volume [list $key $value]
+    }
+    if {$hps_edge_total > $hps_detail_limit} {
+        row hps-no-clock-volume [list detail_edges_written 0]
+        row hps-no-clock-volume [list detail_status rejected_volume_limit]
+        unproved hps-no-clock-edges "Need $hps_edge_total edge details, exceeding explicit limit $hps_detail_limit; counts retained, detail export refused"
+        return
+    }
+    set written 0
+    dict for {node info} $hps_edge_nodes {
+        dict for {kind count} [dict get $info counts] {
+            set edges [get_node_info -${kind}_edges $node]
+            if {[llength $edges] != $count || [llength [lsort -unique $edges]] != $count} {
+                error "Changed/duplicate $kind edge list for [dict get $info name]"
+            }
+            foreach edge $edges {
+                set src [get_edge_info -src $edge]
+                set dst [get_edge_info -dst $edge]
+                if {($kind eq "fanout" && $src ne $node) || ($kind ne "fanout" && $dst ne $node)} {
+                    error "Unexpected $kind edge direction for [dict get $info name]"
+                }
+                row hps-no-clock-edges [concat [list $node [dict get $info name] $kind $edge] \
+                    [edge_endpoint $src] [edge_endpoint $dst]]
+                incr written
+            }
+        }
+    }
+    row hps-no-clock-volume [list detail_edges_written $written]
+    row hps-no-clock-volume [list detail_status complete]
+    if {$written != $hps_edge_total} { error "HPS edge export count mismatch" }
+}
+
 proc ::classic_platform_clocks::video_mux_for {name} {
     if {[regexp {^(d|hdmi_dv_data|hdmi_out_d)\[([0-9]+)\]$} $name -> base bit] && $bit < 24} {
         return hdmi_clk_sw
@@ -242,13 +445,19 @@ proc ::classic_platform_clocks::collect {directory} {
     open_report $directory totals {check raw_count}
     open_report $directory cells {cell_name wysiwyg_type location buried_registers}
     open_report $directory pins {cell_name pin_name suffix is_input is_output is_clock_pin}
-    open_report $directory targets {clock_name target_name target_type}
+    open_report $directory targets {clock_name target_name target_type target_id}
     open_report $directory nodes {check report_name node_name node_type cell_name wysiwyg_type location is_buried clock_edges role known_hps_extra}
     open_report $directory edges {node_name edge_id source_name source_type destination_name}
     open_report $directory roots {node_name route root_name root_type clock_name}
     open_report $directory muxes {mux_name wysiwyg_type output_pin fanout_registers}
     open_report $directory routes {node_name mux_name fanout_member direct_clock_count via_clock_count unmapped_roots root_sets_equal}
     open_report $directory unresolved {node_name reason}
+    open_report $directory hps-clock-pins {cell_id cell_name wysiwyg_type pin_id pin_name suffix is_input is_output is_clock_pin clock_root_count clock_clock_count clock_unmapped_roots all_root_count all_clock_count all_unmapped_roots} platform
+    open_report $directory hps-clock-roots {pin_id pin_name query_mode root_id root_name root_type clock_name} platform
+    open_report $directory hps-no-clock-counts {node_id node_name cell_id cell_name wysiwyg_type known_hps_extra clock_edges synch_edges asynch_edges fanout_edges isolated} platform
+    open_report $directory hps-no-clock-edges {node_id node_name edge_kind edge_id source_id source_name source_type source_cell_id source_cell_name source_wysiwyg_type source_pin_suffix destination_id destination_name destination_type destination_cell_id destination_cell_name destination_wysiwyg_type destination_pin_suffix} platform
+    open_report $directory hps-no-clock-volume {metric value} platform
+    export_fanin_help $directory
     export_loaded_constraints $directory
     set issues [parse_checks [file join $directory clock-checks.rpt]]
 
@@ -260,7 +469,7 @@ proc ::classic_platform_clocks::collect {directory} {
         set clock_name [get_clock_info -name $clock]
         foreach_in_collection target [get_clock_info -targets $clock] {
             dict lappend target_clocks $target $clock_name
-            row targets [list $clock_name [get_node_info -name $target] [get_node_info -type $target]]
+            row targets [list $clock_name [get_node_info -name $target] [get_node_info -type $target] $target]
         }
     }
     set expected_clocks [lsort {
@@ -279,12 +488,15 @@ proc ::classic_platform_clocks::collect {directory} {
         sysmem|fpga_interfaces|f2sdram {4494 4495 4505}]
     set pin_cells {}
     set mux_index {}
+    set f2sdram_cells {}
     foreach_in_collection cell [get_cells -hierarchical *] {
         set name [canonical [get_cell_info -name $cell]]
         if {$name eq "hdmi_clk_sw" || $name eq "vga_clk_sw"} {
             dict lappend mux_index $name $cell
         }
+        if {$name eq "sysmem|fpga_interfaces|f2sdram"} { lappend f2sdram_cells $cell }
     }
+    hps_clock_pins $f2sdram_cells
     set mux_data {}
     foreach mux {hdmi_clk_sw vga_clk_sw} {
         if {![dict exists $mux_index $mux] || [llength [dict get $mux_index $mux]] != 1} {
@@ -341,6 +553,7 @@ proc ::classic_platform_clocks::collect {directory} {
                 regexp {^(.*)~FF_([0-9]+)$} $name -> hps_name suffix
                 if {[dict exists $hps_extras $hps_name] && \
                     [lsearch -exact [dict get $hps_extras $hps_name] $suffix] >= 0} { set extra 1 }
+                hps_node_counts $node $node_name $cell $data $extra $edge_count
                 if {$node_type eq "reg" && $buried && $edge_count == 0 && \
                     $hps_name eq $cell_name && [dict exists $hps_types $cell_name] && \
                     [dict get $data type] eq [dict get $hps_types $cell_name]} {
@@ -372,6 +585,9 @@ proc ::classic_platform_clocks::collect {directory} {
             row nodes [list $check $report_name $node_name $node_type [dict get $data name] \
                 [dict get $data type] [dict get $data location] $buried $edge_count $role $extra]
         }
+        # Preserve HPS boundary details before any later video traversal can
+        # fail on an unexpected implementation-specific query result.
+        if {$check eq "no_clock"} { hps_node_details }
     }
     if {[llength $failures]} { error "Platform clock evidence incomplete: [llength $failures] unresolved objects; inspect platform-clock-unresolved.tsv" }
 }
@@ -384,6 +600,13 @@ proc classic_platform_clock_inventory {report_dir} {
     set ::classic_platform_clocks::cell_cache {}
     set ::classic_platform_clocks::target_clocks {}
     set ::classic_platform_clocks::failures {}
+    set ::classic_platform_clocks::endpoint_cache {}
+    set ::classic_platform_clocks::hps_edge_nodes {}
+    set ::classic_platform_clocks::hps_edge_total 0
+    set ::classic_platform_clocks::hps_edge_counted 0
+    set ::classic_platform_clocks::hps_isolated 0
+    set ::classic_platform_clocks::hps_extras_counted 0
+    set ::classic_platform_clocks::hps_common_connected 0
     set failed [catch {::classic_platform_clocks::collect $directory} result options]
     ::classic_platform_clocks::close_reports
     if {$failed} { return -options $options $result }
@@ -394,6 +617,9 @@ proc classic_platform_clock_inventory {report_dir} {
     puts $channel "scope\thps_buried_nodes_and_video_mux_clock_routes"
     puts $channel "clock_groups_source\tplatform-clock-loaded-expanded.sdc"
     puts $channel "clock_transfers\tsetup,hold,recovery,removal"
+    puts $channel "hps_boundary_evidence\tcollected_not_classified"
+    puts $channel "fanin_traversal\tterminal_fanins_without_clock_stop"
+    puts $channel "hps_edge_detail_limit\t$::classic_platform_clocks::hps_detail_limit"
     puts $channel "unresolved\t0"
     close $channel
 }

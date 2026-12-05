@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Quartus Prime Standard 17.0 TimeQuest API. Run only on a fitted project:
+# Quartus Prime 17.0.2 Lite TimeQuest flow. Run only on a fitted project:
 #   quartus_sta -t tools/classic/timing.tcl AmigaClassic output_files/classic-audit
 # Machine-readable values come from the timing engine, not a grep of Fmax.
 package require ::quartus::project

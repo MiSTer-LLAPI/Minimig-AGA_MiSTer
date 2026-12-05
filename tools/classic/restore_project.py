@@ -180,15 +180,35 @@ def archive_bytes(archive, members, name):
         return stream.read()
 
 
-def verify_project(archive, members, manifest, sources, expected_version):
+def verify_project(archive, members, manifest, sources, expected_version, source_qsf):
     if manifest.get('isolated_qsf_override') != 'TIMEQUEST_MULTICORNER_ANALYSIS ON':
         raise ValueError('Unknown isolated QSF override')
+    if sha256_bytes(source_qsf) != sources['AmigaClassic.qsf']:
+        raise ValueError('Original source QSF checksum differs from the manifest')
+    staged_qsf = source_qsf + QSF_OVERRIDE
+    if sha256_bytes(staged_qsf) != manifest.get('staged_qsf_sha256'):
+        raise ValueError('Reconstructed staged QSF checksum differs from the manifest')
     qsf = archive_bytes(archive, members, 'project/AmigaClassic.qsf')
-    if sha256_bytes(qsf) != manifest.get('staged_qsf_sha256'):
-        raise ValueError('Staged QSF checksum differs from the original manifest')
-    if not qsf.endswith(QSF_OVERRIDE) or sha256_bytes(qsf[:-len(QSF_OVERRIDE)]) != sources['AmigaClassic.qsf']:
-        raise ValueError('Staged QSF contains an unknown source/override combination')
-    for name, digest in sorted(sources.items()):
+    qsf_proof = {'source_sha256': sha256_bytes(source_qsf),
+                 'staged_sha256': sha256_bytes(staged_qsf),
+                 'fitted_sha256': sha256_bytes(qsf), 'transformation': 'none'}
+    if qsf != staged_qsf:
+        # Observed byte-for-byte in both cf8cdac fitted checkpoints. Quartus
+        # 17.0.2 Lite updates its metadata and removes the earlier OFF that
+        # was already shadowed by stage.py's final ON. Do not ignore arbitrary
+        # QSF lines or rewrite the fitted file: permit only this exact delta.
+        old_version = b'set_global_assignment -name LAST_QUARTUS_VERSION "17.0.2 Standard Edition"\n'
+        new_version = b'set_global_assignment -name LAST_QUARTUS_VERSION "17.0.2 Lite Edition"\n'
+        redundant_off = b'set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS OFF\n'
+        rewrite_known = (expected_version == '17.0.2 Build 602 07/19/2017 SJ Lite Edition' and
+                         staged_qsf.count(old_version) == 1 and
+                         staged_qsf.count(redundant_off) == 1 and qsf.endswith(QSF_OVERRIDE))
+        normalized = staged_qsf.replace(old_version, new_version, 1).replace(redundant_off, b'', 1)
+        if not rewrite_known or qsf != normalized:
+            raise ValueError('Staged QSF checksum differs; fitted file is not the documented Quartus rewrite')
+        qsf_proof['transformation'] = 'quartus_17_0_2_build_602_standard_to_lite_metadata_and_shadowed_multicorner_off_removal'
+    source_members = []
+    for name, digest in sources.items():
         # The archiver intentionally removes checked-in old RBFs as well as
         # newly generated programming files. They are never synthesis inputs.
         if PurePosixPath(name).suffix.lower() in PROGRAMMING_SUFFIXES or name == 'AmigaClassic.qsf':
@@ -196,6 +216,10 @@ def verify_project(archive, members, manifest, sources, expected_version):
         member = members.get('project/' + name)
         if member is None or not member.isfile():
             raise ValueError('Archived source is missing: ' + name)
+        source_members.append((member.offset_data, name, digest, member))
+    # Gzip seeks backwards by decompressing again. Physical archive order
+    # avoids repeatedly reading a large fitted DB to reach source files.
+    for unused_offset, name, digest, member in sorted(source_members):
         with archive.extractfile(member) as stream:
             actual = sha256_stream(stream)
         if actual != digest:
@@ -212,13 +236,14 @@ def verify_project(archive, members, manifest, sources, expected_version):
     if not any(name.startswith('project/db/') and info.isfile() and info.size
                for name, info in members.items()):
         raise ValueError('Checkpoint has no non-empty Quartus database')
+    return qsf_proof
 
 
 def extract_checked(archive, members, output):
     # Deliberately do not use extractall, even after validation. Only new
     # regular files/directories are created; uid/gid, links and special modes
     # from the archive are never applied.
-    for name, info in sorted(members.items()):
+    for name, info in sorted(members.items(), key=lambda item: item[1].offset):
         target = output / name
         if info.isdir():
             target.mkdir(parents=True, exist_ok=True)
@@ -272,12 +297,17 @@ def restore(root, artifact, output, cpu):
             archive_stream.seek(0)
             with tarfile.open(fileobj=archive_stream, mode='r:gz') as archive:
                 members = checked_members(archive)
-                for name, data in (('source-manifest.json', manifest_bytes),
-                                   ('project-archive.json', metadata_bytes),
-                                   ('quartus-version.txt', old_version)):
+                metadata_files = (('source-manifest.json', manifest_bytes),
+                                  ('project-archive.json', metadata_bytes),
+                                  ('quartus-version.txt', old_version))
+                for name, data in metadata_files:
+                    if name not in members or not members[name].isfile():
+                        raise ValueError('Checkpoint lacks required metadata: ' + name)
+                for name, data in sorted(metadata_files, key=lambda item: members[item[0]].offset):
                     if archive_bytes(archive, members, name) != data:
                         raise ValueError('Archive/external metadata differs: ' + name)
-                verify_project(archive, members, manifest, sources, version_line(old_version))
+                qsf_proof = verify_project(archive, members, manifest, sources, version_line(old_version),
+                                           regular_bytes(root / 'AmigaClassic.qsf'))
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.mkdir()  # Never replace an existing directory or symlink.
                 created = True
@@ -306,6 +336,7 @@ def restore(root, artifact, output, cpu):
                 'quartus_version': version_line(old_version),
                 'build_image': manifest.get('build_image', ''),
                 'build_image_id': manifest.get('build_image_id', ''),
+                'qsf_identity': qsf_proof,
                 'build_id_v_sha256': (sha256_bytes((output / 'project/build_id.v').read_bytes())
                                       if (output / 'project/build_id.v').is_file() else None),
             },

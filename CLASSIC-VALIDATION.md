@@ -179,8 +179,54 @@ new directed tests cover 199,893 values, every quotient boundary to saturation,
 all 33 remount/preemption positions, simultaneous mounts and reset during the
 calculation. The real IDE suite passes; removing only the readiness guard in a
 negative-control copy produces stale geometry and fails. Full-core FX68K
-Verilator elaboration also passes. **A new fit of each target is still required
-to establish timing after this common RTL change.**
+Verilator elaboration also passes. The second FX68K/Nuked fits below remove this
+divider from the critical path but still fail on a different SDRAM path.
+
+### Follow-up simulation after the IDE correction
+
+Revision `cf8cdac` was published and rebuilt in
+[workflow 47551580066](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47551580066).
+Its functional job and all three system jobs passed:
+
+| Target | Passing system job | A600 cold boot / reboot, simulated ms |
+| --- | --- | --- |
+| FX68K | [145772570600](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47551580066/job/145772570600) | 581.993 / 662.178 |
+| Nuked | [145772570627](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47551580066/job/145772570627) | 581.995 / 662.178 |
+| JTFRAME | [145772570750](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47551580066/job/145772570750) | 581.999 / 662.184 |
+
+Each CPU passed A500, Plus and A600. The common extended diagnostic now covers
+TAS, cache eviction/reread and execution from FastRAM for all three variants.
+Each Plus/A600 execution observed 12 DDR reads and 22 write beats. Plus observed
+no native IDE/Gayle cycles; A600 observed 1120 IDE and 20 Gayle selected cycles
+both before and after the external reset. The JTFRAME job also passed its ten
+directed phase/fallback scenarios. These are digital simulation results with
+an original diagnostic ROM; the fit/timing results remain separate.
+
+### Second FX68K and Nuked fits
+
+The two `cf8cdac` fits completed successfully and retained source/database
+checkpoints with verified SHA-256 values. Their measured setup slacks are:
+
+| Target | ALMs | Registers | Slow 100 C setup | Slow -40 C setup | Fast-corner setup |
+| --- | ---: | ---: | ---: | ---: | --- |
+| FX68K | 20,026 (48%) | 28,322 | -4.516 ns | -4.035 ns | +1.662 / +2.723 ns |
+| Nuked | 21,683 (52%) | 28,968 | -5.719 ns | -5.442 ns | +1.107 / +2.164 ns |
+
+Hold, recovery, removal and minimum-pulse-width remain positive at all four
+corners. The critical setup path is now from the 28 MHz chipset domain,
+through Copper/Agnus/Blitter address selection, into the 114 MHz SDRAM
+address registers. The reported relationship is 8.808 ns; the worst data
+delays are 13.442 ns (FX68K) and 14.670 ns (Nuked). This requires a separate
+review of address logic and the SDRAM capture schedule. Timing is still rejected.
+
+The added inventory also exposed an actual tool-version difference:
+Quartus 17.0.2 Lite rejects `get_fanins -stop_at_clocks`. The collector now
+uses the supported queries, records their actual fanins without assuming an
+intermediate stopping point, and exports the installed command's help. The
+corner reports were saved before that failure; it did not hide the negative
+slacks. The third, JTFRAME fit remains in progress at this checkpoint.
+
+### Platform clock diagnostics
 
 Each first fit also reports 3,713 `no_clock` and 86 `multiple_clock` diagnostics.
 The former names belong to six HPS hard-IP instances; the latter names belong
@@ -191,10 +237,25 @@ routes, retaining partial evidence and failing on any unresolved object. The
 acceptance gate has not yet been relaxed. Generated-clock, loop, PLL cross-check
 and uncertainty diagnostic counts were zero in all three first fits.
 
+Hard-IP membership and absent clock edges alone do not prove the FPGA-facing
+F2SDRAM clocks. The follow-up investigation separately checks its eleven clock
+pins against the expected video-buffer, Amiga DDR and audio domains, and the
+synchronous/asynchronous/fanout edges of the unclocked model nodes. An active
+data endpoint without a proved clock remains unresolved. HPS-internal and
+external-memory-PHY timing are outside the fabric timing scope.
+
 Expanded SDC and Quartus PLL uncertainty exports are now retained for review.
 CI also archives each source/database checkpoint, with hashes and provenance,
 without programming files. These allow later TimeQuest investigation to reuse
 the actual fit; they do not imply timing or hardware acceptance.
+
+Both real second-fit archives passed structural and complete source-hash
+verification. Quartus rewrote two QSF lines: its own Standard/Lite version
+annotation and the redundant `TIMEQUEST_MULTICORNER_ANALYSIS OFF`, already
+overridden by the final `ON`. The restorer accepts only the byte-identical
+staged QSF or this exact observed transformation for the recorded tool version,
+preserves the fitted QSF and records source/staged/fitted hashes separately.
+The source identity and all effective timing assignments remain checked.
 
 ### Build provenance across the JTFRAME addition
 
