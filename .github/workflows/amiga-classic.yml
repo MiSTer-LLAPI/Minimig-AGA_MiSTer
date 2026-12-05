@@ -172,6 +172,7 @@ jobs:
           # source manifest. A mutable tag alone is not a reproducibility pin.
           docker run --rm -v "$GITHUB_WORKSPACE:/build" -w /build \
             -e CLASSIC_BUILD_IMAGE -e CLASSIC_BUILD_IMAGE_ID="$image_id" \
+            -e CLASSIC_ARCHIVE_PROJECT=1 \
             "$image_id" bash tools/classic/build.sh "$CPU" "output_files/classic-ci/$CPU"
       - name: Keep build reports and only timing-gated RBFs
         if: always()

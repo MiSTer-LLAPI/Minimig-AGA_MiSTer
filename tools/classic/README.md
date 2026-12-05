@@ -18,7 +18,7 @@ bash tests/classic/jotego_phase_test.sh
 SYSTEM_REBOOT=1 bash tests/classic/system_test.sh jtframe /tmp/classic-system-jtframe a600
 python3 tools/classic/test_build_tools.py
 
-# Requires Quartus Prime Standard 17.0 with Cyclone V support in PATH.
+# Requires Quartus Prime 17.0 with Cyclone V support in PATH.
 # Each output directory must be new.
 bash tools/classic/build.sh fx68k /tmp/classic-rbf-fx68k
 bash tools/classic/build.sh nuked /tmp/classic-rbf-nuked
@@ -38,6 +38,12 @@ tested, and records that the tree differs from the base commit. It never
 modifies the source QSF. Only the staged QSF gets
 `TIMEQUEST_MULTICORNER_ANALYSIS ON`; the source's timing exceptions are unchanged.
 Set `CLASSIC_KEEP_WORK=1` to keep the temporary fitted project for investigation.
+`CLASSIC_ARCHIVE_PROJECT=1` additionally saves a compressed source/database
+checkpoint, its SHA-256 and the original work-directory path. CI enables this
+so a timing investigation can reuse the actual fit. The checkpoint omits RBF,
+SOF and other programming files; retaining a database does not imply timing
+acceptance. Its recorded stage distinguishes a completed fit from a partial
+compilation. Archive failure is reported separately in `archive.log`.
 
 ## Timing gate and its limits
 
@@ -61,7 +67,17 @@ project.** The Amiga PLL is reconfigured at runtime; this script does not add
 invented constraints or claim that faster NTSC, runtime video PLL modes,
 clock-domain crossings, SDRAM board timing or external USER/SNAC/LLAPI timing
 have been validated. IO-delay and unconstrained-path reports are retained for
-review. The JSON explicitly records hardware, runtime PLL modes and complete
+review. The audit also exports expanded SDC after the initial update and at
+each corner, plus any `PLLJ_PLLSPE_INFO*.txt` files emitted by Quartus in the
+project or output directory. Their prefixes preserve the corner and location.
+Those exports record evidence without changing clocks or uncertainties.
+After saving the corner results, `platform_clock_inventory.tcl` collects
+physical-cell and clock-route evidence for the HPS/video diagnostics seen in
+the first fits. It requires actual fitted objects and rejects unknown types,
+ambiguous names or unproved paths. Its completion marker establishes only
+complete evidence collection; the acceptance gate still rejects nonzero
+clock diagnostic counts until their classifications have been reviewed.
+The JSON explicitly records hardware, runtime PLL modes and complete
 external IO timing as unvalidated even when static timing passes. A build
 artifact is an experimental candidate for board testing, not hardware acceptance.
 
@@ -74,10 +90,12 @@ avoid presenting an old success as a new build.
 The gate regression uses synthetic audit records and exercises negative slack,
 missing paths, missing/wrong clocks, incomplete corners and malformed reports.
 It validates rejection behaviour; it does **not** substitute for running Quartus.
-The Quartus flow runs through GitHub Actions; initial attempts exposed staging
-and RTL-parser compatibility errors, recorded in
-[the validation record](../../CLASSIC-VALIDATION.md). They have not yet produced
-a fitted timing result. The local development environment has no Quartus.
+The Quartus flow runs through GitHub Actions. After resolving staging and
+RTL-parser compatibility errors, all three first fits completed and failed
+setup timing on the shared IDE IDENTIFY divider. Resources, slack and the
+subsequent correction are recorded in
+[the validation record](../../CLASSIC-VALIDATION.md). No RBF has yet been
+accepted. The local development environment has no Quartus.
 
 ## GitHub Actions
 

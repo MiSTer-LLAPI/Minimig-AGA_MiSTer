@@ -2,8 +2,9 @@
 
 Date: **2026-12-05**. Base revision:
 `e170c35441b9efc5df87723a86ef287e35e2e785`.
-The commands below were run locally against the new Classic source, using
-**Icarus Verilog 12.0** and **Verilator 5.032**.
+The commands below were run locally and in the linked GitHub Actions jobs.
+Local simulation uses **Icarus Verilog 12.0** and **Verilator 5.032**; the
+first completed FPGA fits used **Quartus 17.0.2 Build 602 Lite**.
 
 ## Results
 
@@ -12,7 +13,7 @@ The commands below were run locally against the new Classic source, using
 | `tests/classic/baseline_test.sh` | PASS | Classic configuration clamps; 24-bit wrapper/Autoconfig policy using a CPU fixture; real Gayle one-channel CS1/CS2 and 16-bit behaviour |
 | `tests/classic/host_test.sh` | PASS | 256 model/RAM cases; real userio/68000 bridge framing; complete 256/512 KiB ROM maps; in-flight FIFO bytes, final acknowledgement, invalid input, retained-ROM reset and interrupted-upload recovery |
 | `tests/classic/floppy_test.sh` | PASS | Independent MFM vectors, checksums, block backpressure, ADF read/write and routing; actual Paula/FIFO register-started DMA, word sync and completed sector writes |
-| `tests/classic/ide_test.sh` | PASS | Real `ide.v`: IDENTIFY, CHS/LBA, multi-sector reads/writes, master/slave, read-only media, bounds, MULTIPLE, flush response, reset and timeout |
+| `tests/classic/ide_test.sh` | PASS | Real `ide.v`: IDENTIFY, CHS/LBA, multi-sector reads/writes, master/slave, read-only media, bounds, MULTIPLE, flush response, reset and timeout; mount-time geometry checked against 199,893 independent division results |
 | `tests/classic/input_bridge.sh` | PASS | Key mapping, make/break queue/pacing and actual CIA SDR capture, Caps Lock, modifiers, mouse deltas/buttons and reset chord |
 | `tests/classic/controllers.sh` | PASS | USB/native/LLAPI mapping, USER isolation, 150 microsecond mode guard, OSD handling and inactive LLAPI cleanup |
 | `tests/classic/quadrature.sh` | PASS | 384 native mouse transitions with asynchronous offsets, both axes/directions and both swap states through real userio/JOY0DAT |
@@ -32,8 +33,8 @@ The commands below were run locally against the new Classic source, using
 | JTFRAME A500 Plus with long DDR stalls | PASS | 24000-clock read latency and write backpressure; watchdog fallback on both reads and writes, with no premature DTACK or phase-counter overflow |
 | JTFRAME A600 system profile with reboot | PASS twice | Full memory/IDE diagnostic repeated without ROM upload; chip phase checks qualified for the resetting reference |
 | `tools/classic/test_build_tools.py` | PASS | Nine synthetic timing-acceptance regressions, including negative slack, missing clocks/corners, incomplete data and non-finite values; no actual synthesis |
-| Quartus analysis and synthesis | First attempts failed; fixes prepared | Quartus 17.0.2 Build 602 reached RTL parsing after correcting Python 3.5 staging; explicit generate blocks address the next errors |
-| Quartus fitter and static timing | NOT REACHED | No resource or slack result yet; no RBF accepted |
+| Quartus analysis, synthesis and fitting | Completed for FX68K, JTFRAME and Nuked | The first fits use 48%, 48% and 53% of the device's ALMs respectively; see the measured results below |
+| Quartus static timing acceptance | REJECTED for all three first fits | A shared combinational IDE divider violates setup timing at both slow corners; platform clock diagnostics also require structural review. No RBF accepted |
 | Main OSD rendering and persistence on DE10-Nano | NOT RUN | Generic Main protocol/source reviewed; requires actual RBF and hardware |
 | Physical SNAC and LLAPI adapters | NOT RUN | Logic simulation is not an electrical/wire-protocol test |
 | Kickstart, AmigaOS, games and demos | NOT RUN | System test uses an original synthetic diagnostic ROM |
@@ -134,7 +135,90 @@ diagnostic, not the extended JTFRAME ROM. The test source and configuration
 manifests retain this distinction. See the
 [adapter evidence and limits](rtl/classic/jotego/experimental/README.md).
 
-## First Quartus attempts
+## CI simulation and first completed fits
+
+The subsequent Actions simulation jobs passed all three machine profiles,
+including A600 external-reset reboot, on their published source revisions:
+
+| Target | Source | Passing system job |
+| --- | --- | --- |
+| FX68K | `cc65d93` | [A500, Plus, A600 and reboot](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47547722606/job/145760161010) |
+| Nuked | `cc65d93` | [A500, Plus, A600 and reboot](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47547722606/job/145760160948) |
+| JTFRAME | `c227369` | [Ten directed phase cases, A500, Plus, A600 and reboot](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47548297956/job/145761874836) |
+
+The functional suite jobs also passed in both workflows. The JTFRAME system
+job compiled once for A500, then reused that simulator for Plus and A600;
+its monitor reported `FastRAM profile=0` for A500 and `1` for the extended
+profiles, confirming that the phase checks survived binary reuse.
+These are simulation-job results; the full workflows also require their
+separate Quartus jobs to pass. Those first Quartus jobs completed fitting but
+failed the acceptance gate, so none of these workflows produced an accepted RBF.
+
+### Measured resource use and timing failure
+
+The following results are from the actual fitted Cyclone V `5CSEBA6U23I7`
+projects. All three builds used Quartus 17.0.2 Build 602 Lite.
+
+| Target | Source / fit job | ALMs / 41,910 | Registers | RAM bits | M10K / 553 | DSP / 112 | Worst setup slack |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FX68K | [`cc65d93`](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47547722606/job/145760160781) | 20,131 (48%) | 27,818 | 1,198,860 | 187 | 62 | -17.473 ns |
+| JTFRAME | [`c227369`](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47548297956/job/145761874800) | 20,230 (48%) | 27,805 | 1,198,860 | 187 | 62 | -17.134 ns |
+| Nuked | [`cc65d93`](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47547722606/job/145760161014) | 22,034 (53%) | 29,225 | 1,244,268 | 195 | 62 | -18.460 ns |
+
+All three use three of the six PLLs. Setup fails at both slow corners; hold,
+recovery, removal and minimum-pulse-width checks are positive at all four
+available corners. The ten worst setup paths in each slow corner end in
+`hardfiles|ide_writedata[0]_OTERM1`: the combinational IDENTIFY cylinder division
+has 22 logic levels and approximately 52-53 ns data delay against a 35.234 ns
+clock relationship. Positive results for other checks do not cancel that failure.
+
+The correction computes exact `floor(sectors / 1008)` at image mount over 32
+clocks, independently for each drive, and registers the saturated/minimum
+cylinder result. IDENTIFY waits for that result before publishing words. The
+new directed tests cover 199,893 values, every quotient boundary to saturation,
+all 33 remount/preemption positions, simultaneous mounts and reset during the
+calculation. The real IDE suite passes; removing only the readiness guard in a
+negative-control copy produces stale geometry and fails. Full-core FX68K
+Verilator elaboration also passes. **A new fit of each target is still required
+to establish timing after this common RTL change.**
+
+Each first fit also reports 3,713 `no_clock` and 86 `multiple_clock` diagnostics.
+The former names belong to six HPS hard-IP instances; the latter names belong
+to video pipelines behind the HDMI/VGA clock selectors. Names and counts alone
+do not establish an acceptable exception. The next audit collects actual
+physical cell types, buried-register membership, clock edges and mux-to-register
+routes, retaining partial evidence and failing on any unresolved object. The
+acceptance gate has not yet been relaxed. Generated-clock, loop, PLL cross-check
+and uncertainty diagnostic counts were zero in all three first fits.
+
+Expanded SDC and Quartus PLL uncertainty exports are now retained for review.
+CI also archives each source/database checkpoint, with hashes and provenance,
+without programming files. These allow later TimeQuest investigation to reuse
+the actual fit; they do not imply timing or hardware acceptance.
+
+### Build provenance across the JTFRAME addition
+
+The first FX68K and Nuked fits used `cc65d93`; JTFRAME used
+`c227369`. Expanding the effective QSF/QIP assignments under Tcl 8.6.16 found
+1700 identical assignments per baseline target, with the same ordered lists
+of 120 FX68K or 119 Nuked synthesis sources. Verilator 5.032 preprocessing
+with the project macros, `SYNTHESIS=1` and identical `BUILD_DATE` produced
+byte-identical active Verilog across those two commits:
+
+| Target | Verilog/SV files | Preprocessed SHA-256 |
+| --- | ---: | --- |
+| FX68K | 117 | `21e37c5aff7cd24a9aff810715b6483cc93fb72ec450f0dcd72f6f5657158eb7` |
+| Nuked | 116 | `20d7826435e372fbe0071bdfe5666cdc9b70b751f46fa936628e297b7d1ddebe` |
+
+The three VHDL sources per target, constraints, other includes and microcode
+also matched. The new wrapper/menu/QIP branches are excluded from both
+baseline targets. This establishes unchanged active synthesis inputs, not
+formal netlist equivalence or identical RBF bytes from independent builds.
+Those artifacts retain their actual `cc65d93` source identity and the failed
+timing results above. This comparison does not apply to the subsequent IDE RTL
+correction, which requires new fits for all three targets.
+
+### Earlier tool-compatibility failures
 
 The branch is published. The
 [initial full workflow](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47545338415)
@@ -171,8 +255,8 @@ not a performance improvement, FPGA timing or software compatibility result.
 xM68K integration remains externally blocked on public source and applicable
 licensing; it has no local implementation or passing test.
 
-Before a release, run the supplied Quartus flow, inspect resource use and
-constrained paths, and resolve all timing failures. The static PLL's nominal
+Before a release, resolve the measured timing failures and obtain accepted
+results from the supplied Quartus flow. The static PLL's nominal
 frequency is only one operating condition: runtime NTSC PLL reconfiguration
 also requires a valid timing analysis. Then validate real official Main
 menu rendering, configuration persistence, ROM loading, disks, video/audio

@@ -5,16 +5,29 @@
 package require ::quartus::project
 package require ::quartus::sta
 
+# Retain the actual generated clocks and uncertainty assignments for review
+# of a future runtime-PLL scenario. Export only; do not alter constraints.
+proc save_clock_evidence {report_dir prefix} {
+    write_sdc -expand [file join $report_dir "$prefix-expanded.sdc"]
+    foreach {origin label} {. root output_files output} {
+        foreach source [glob -nocomplain -directory $origin PLLJ_PLLSPE_INFO*.txt] {
+            file copy -force $source [file join $report_dir "$prefix-$label-[file tail $source]"]
+        }
+    }
+}
+
 if {[llength $quartus(args)] != 2} {
     error "Usage: timing.tcl project report-directory"
 }
 set project [lindex $quartus(args) 0]
 set report_dir [file normalize [lindex $quartus(args) 1]]
 file mkdir $report_dir
+file delete -force [file join $report_dir complete.tsv]
 project_open $project -revision $project
 create_timing_netlist
 read_sdc
 update_timing_netlist
+save_clock_evidence $report_dir initial
 
 set clocks_file [open [file join $report_dir clocks.tsv] w]
 puts $clocks_file "name\tperiod_ns\tpositive_registers\tnegative_registers\tmaster"
@@ -48,6 +61,7 @@ foreach_in_collection op [get_available_operating_conditions] {
         [get_operating_conditions_info -voltage $op]] "\t"]
     set_operating_conditions $op
     update_timing_netlist
+    save_clock_evidence $report_dir $id
     foreach check {setup hold recovery removal} {
         set count 0
         set worst ""
@@ -70,6 +84,12 @@ foreach_in_collection op [get_available_operating_conditions] {
 }
 close $slack_file
 close $corner_file
+
+# Collect physical-cell and clock-route evidence after saving all corner
+# results. Unknown objects or API differences fail closed, while preserving
+# the slack reports needed to diagnose an independent timing failure.
+source tools/classic/platform_clock_inventory.tcl
+classic_platform_clock_inventory $report_dir
 
 # An absent/truncated completion record always rejects packaging, including a
 # tool error after some otherwise-positive corner reports were written.

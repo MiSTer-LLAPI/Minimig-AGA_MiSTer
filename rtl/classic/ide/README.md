@@ -80,6 +80,27 @@ cannot expose an underlying host read/write error that Main does not report.
 Changing or removing an image during a guest transfer is not a transactional
 hot-swap facility. Mount images while the Amiga is reset or inactive.
 
+## IDENTIFY geometry and timing
+
+Word 1 preserves the original exact calculation: `floor(sectors / 1008)`,
+limited to 65,535 cylinders and raised to 1 for a nonempty image whose quotient
+is zero. An empty image has zero cylinders. The capacity words 60/61 still
+report the mounted whole-sector capacity, independently of this CHS limit.
+
+Each device calculates and stores its IDENTIFY geometry when mount metadata
+arrives. The calculation takes 32 clocks after the last mount strobe and uses
+one 11-bit comparison/subtraction per step. IDENTIFY only reads the registered
+result; it no longer places a complete combinational divider before the
+management-data register. No clock constraint or timing exception is used to
+hide that arithmetic path.
+
+A new mount restarts only that device's calculation, including a replacement
+on the final calculation clock. The other device proceeds independently.
+Amiga reset retains both the metadata and the calculation. If IDENTIFY reaches
+a pending result, it keeps ATA busy and emits no new FIFO word until the
+geometry is ready; DRQ/data publication otherwise follows the existing
+management protocol. This does not add transactional hot-swap semantics.
+
 ## Verification
 
 Run `tests/classic/ide_test.sh`. It uses the actual `rtl/ide.v`, the existing
@@ -88,6 +109,13 @@ byte-buffer/image fixture. It checks IDENTIFY, read/write byte order, multi-sect
 LBA transfers, master/slave isolation, CHS and head carry, read-only behavior,
 range errors, zero-count semantics, MULTIPLE negotiation, unsupported commands,
 FLUSH, software reset and transport timeout.
+
+The same suite also compares the mount-time calculator with an independent
+division reference at every unsaturated quotient boundary and the saturation
+boundary, sweeps all remainders in selected ranges, checks 32-bit extremes,
+and replaces mounts at every calculation phase. The actual ATA fixture checks
+word 1 and capacity through master/slave mounts, a remount before word 1,
+and reset during calculation, without requesting image blocks for IDENTIFY.
 
 This test verifies the FPGA management/data protocol. Integration with the full
 RBF, official Main, Kickstart/scsi.device and physical hardware remains required.

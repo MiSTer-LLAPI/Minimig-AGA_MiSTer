@@ -36,6 +36,17 @@ module classic_ide_host #(
     reg [1:0] multiple_enabled = 0;
     wire [31:0] mounted_sectors = (img_size[63:37] != 0)
                                       ? 32'h10000000 : {4'd0, img_size[36:9]};
+    wire [15:0] identify_cylinders [2];
+    wire [1:0] geometry_ready;
+    genvar geometry_device;
+    generate for (geometry_device = 0; geometry_device < 2; geometry_device = geometry_device + 1) begin : geometry
+        // Compute on mount, not in the combinational IDENTIFY word mux. Each
+        // device has independent progress and retains metadata across reset.
+        classic_ide_cylinders cylinders (
+            .clk(clk), .load(img_mounted[geometry_device]), .sectors(mounted_sectors),
+            .cylinders(identify_cylinders[geometry_device]), .ready(geometry_ready[geometry_device])
+        );
+    end endgenerate
     integer d;
     initial begin
         for (d = 0; d < 2; d = d + 1) begin
@@ -123,15 +134,11 @@ module classic_ide_host #(
     // Advertise the implemented features only: 16-bit PIO, LBA28, one sector
     // per READ/WRITE MULTIPLE block, no DMA, LBA48 or write cache.
     function automatic [15:0] identify_word(input [7:0] index);
-        reg [31:0] cylinders;
         begin
-            cylinders = capacity[device] / 32'd1008;
-            if (cylinders > 65535) cylinders = 65535;
-            if (!cylinders && capacity[device]) cylinders = 1;
             identify_word = 0;
             case (index)
                  0: identify_word = 16'h0040;
-                 1: identify_word = cylinders[15:0];
+                 1: identify_word = identify_cylinders[device];
                  3: identify_word = 16;
                  4: identify_word = 16'd32256;
                  5: identify_word = 512;
@@ -375,7 +382,10 @@ module classic_ide_host #(
                     if (publish_index == 5) state <= publish_return;
                     else begin publish_index <= publish_index + 1'd1; state <= S_PUBLISH; end
                 end
-                S_IDENTIFY: write_reg(15, identify_word(word_index), S_IDENTIFY_NEXT);
+                // A just-mounted image can still be calculating geometry.
+                // Keep ATA busy and emit no FIFO word until it is complete.
+                // ready also falls during load, including the completion edge.
+                S_IDENTIFY: if (geometry_ready[device]) write_reg(15, identify_word(word_index), S_IDENTIFY_NEXT);
                 S_IDENTIFY_NEXT: begin
                     if (word_index == 255) begin
                         block_size <= 1; status_reg <= 8'h5e; count_reg <= 0;
@@ -441,6 +451,49 @@ module classic_ide_host #(
                 S_READ_CAPTURE: begin read_result <= ide_readdata; state <= bus_return; end
                 default: state <= S_CONFIG;
             endcase
+        end
+    end
+endmodule
+
+// Exact mount-time geometry calculation. Restoring division consumes one
+// numerator bit per clock: the remainder stays below 1008, so the only
+// arithmetic in a step is an 11-bit comparison/subtraction. The result has
+// the same floor/minimum/saturation semantics as the former capacity / 1008.
+// There is deliberately no Amiga reset input: mounted metadata survives it.
+module classic_ide_cylinders (
+    input wire clk,
+    input wire load,
+    input wire [31:0] sectors,
+    output reg [15:0] cylinders = 0,
+    output wire ready
+);
+    reg [31:0] quotient = 0;
+    reg [9:0] remainder = 0;
+    reg [5:0] bits_left = 0;
+    reg nonempty = 0;
+    wire [10:0] trial = {remainder, quotient[31]};
+    wire take = trial >= 11'd1008;
+    wire [10:0] reduced = trial - 11'd1008;
+    wire [31:0] next_quotient = {quotient[30:0], take};
+    assign ready = bits_left == 0 && !load;
+
+    always @(posedge clk) begin
+        // A replacement mount supersedes any unfinished result, including
+        // a load on what would otherwise be the final division clock.
+        if (load) begin
+            quotient <= sectors;
+            remainder <= 0;
+            bits_left <= 32;
+            nonempty <= |sectors;
+        end else if (bits_left != 0) begin
+            quotient <= next_quotient;
+            remainder <= take ? reduced[9:0] : trial[9:0];
+            bits_left <= bits_left - 1'd1;
+            if (bits_left == 1) begin
+                if (|next_quotient[31:16]) cylinders <= 16'hffff;
+                else if (|next_quotient[15:0]) cylinders <= next_quotient[15:0];
+                else cylinders <= nonempty ? 16'd1 : 16'd0;
+            end
         end
     end
 endmodule

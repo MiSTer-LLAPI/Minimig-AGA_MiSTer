@@ -106,10 +106,15 @@ module ide_host_tb;
             $fatal(1, "status timeout got=%04x mask=%02x expected=%02x hoststate=%0d req=%b", status, mask, expected, host.state, request);
         end
     endtask
-    task mount(input integer device_id, input integer sectors, input bit protect);
+    task mount_now(input [1:0] devices, input [63:0] bytes, input bit protect);
         begin
-            @(negedge clk); img_size = sectors * 512; img_readonly = protect; img_mounted = 1 << device_id;
+            @(negedge clk); img_size = bytes; img_readonly = protect; img_mounted = devices;
             @(negedge clk); img_mounted = 0;
+        end
+    endtask
+    task mount(input integer device_id, input [31:0] sectors, input bit protect);
+        begin
+            mount_now(1 << device_id, {32'd0,sectors} << 9, protect);
             repeat (32) @(negedge clk);
         end
     endtask
@@ -141,6 +146,29 @@ module ide_host_tb;
         end
     endtask
     reg [15:0] identify [0:255];
+    task collect_identify(input [31:0] expected_sectors);
+        reg [31:0] expected_cylinders;
+        integer word_number;
+        begin
+            expected_cylinders = expected_sectors / 1008;
+            if (expected_cylinders > 65535) expected_cylinders = 65535;
+            if (!expected_cylinders && expected_sectors) expected_cylinders = 1;
+            wait_status(8'h89, 8'h08);
+            for (word_number = 0; word_number < 256; word_number = word_number + 1)
+                rd(0, identify[word_number]);
+            if (identify[1] !== expected_cylinders[15:0] ||
+                {identify[61],identify[60]} !== expected_sectors)
+                $fatal(1,"IDENTIFY geometry/capacity got=%0d/%0d expected=%0d/%0d",
+                       identify[1],{identify[61],identify[60]},expected_cylinders,expected_sectors);
+            wait_status(8'h89, 0);
+        end
+    endtask
+    task identify_capacity(input bit dev, input [31:0] expected_sectors);
+        begin
+            command_lba(dev, 0, 1, 8'hec);
+            collect_identify(expected_sectors);
+        end
+    endtask
     integer before_reads, before_writes;
     initial begin
         for (j = 0; j < 2; j = j + 1)
@@ -155,7 +183,7 @@ module ide_host_tb;
         command_lba(0, 0, 1, 8'hec);
         wait_status(8'h89, 8'h08);
         for (j = 0; j < 256; j = j + 1) rd(0, identify[j]);
-        if (identify[0] != 'h0040 || identify[47] != 'h8001 || identify[49] != 'h0200 || identify[60] != 16 || identify[61] != 0)
+        if (identify[0] != 'h0040 || identify[1] != 1 || identify[47] != 'h8001 || identify[49] != 'h0200 || identify[60] != 16 || identify[61] != 0)
             $fatal(1, "IDENTIFY mismatch %04x/%04x/%04x/%04x/%04x", identify[0], identify[47], identify[49], identify[60], identify[61]);
         if (identify[48] || identify[63] || identify[83]) $fatal(1, "unsupported feature advertised");
         wait_status(8'h89, 0);
@@ -213,11 +241,50 @@ module ide_host_tb;
         stall_transport = 1;
         command_lba(0, 1, 1, 8'h20); expect_error(8'h40);
         stall_transport = 0;
+
+        // Geometry is derived outside the IDENTIFY mux, but guest-visible
+        // words retain the original exact floor/minimum/saturation semantics.
+        before_reads = storage_reads; before_writes = storage_writes;
+        mount(0, 1007, 0); identify_capacity(0, 1007);
+        mount(0, 1008, 0); identify_capacity(0, 1008);
+        mount(0, 2015, 0); identify_capacity(0, 2015);
+        mount(0, 2016, 0); identify_capacity(0, 2016);
+        mount(0, 66059279, 0); identify_capacity(0, 66059279);
+        mount(0, 66059280, 0); identify_capacity(0, 66059280);
+        mount(0, 66060288, 0); identify_capacity(0, 66060288);
+        mount(0, 32'h10000000, 0); identify_capacity(0, 32'h10000000);
+        mount_now(1, 64'hffffffffffffffff, 0); identify_capacity(0, 32'h10000000);
+
+        // Overlapping mount calculations do not overwrite the other bank.
+        mount_now(1, 64'd2016 * 512, 0);
+        mount_now(2, 64'd3024 * 512, 0);
+        identify_capacity(0, 2016); identify_capacity(1, 3024);
+        mount_now(3, 64'd100800 * 512, 0);
+        identify_capacity(0, 100800); identify_capacity(1, 100800);
+
+        // Replace metadata after word 0 is prepared, immediately before the
+        // host reaches word 1. The pending geometry must stall publication,
+        // not expose the cached result for the preceding capacity.
+        command_lba(0, 0, 1, 8'hec);
+        wait (mgmt_write && mgmt_address == 15);
+        if (mgmt_writedata !== 16'h0040) $fatal(1,"missed IDENTIFY word zero");
+        mount_now(1, 64'd7056 * 512, 0);
+        collect_identify(7056);
+
+        // A platform reset during calculation preserves mounted metadata and
+        // its completion; the subsequent ATA command needs no second mount.
+        mount_now(1, 64'd8064 * 512, 0);
+        repeat (4) @(negedge clk);
+        reset = 1; repeat (8) @(negedge clk); reset = 0;
+        wait_status(8'hc9, 8'h40);
+        identify_capacity(0, 8064); identify_capacity(1, 100800);
+        if (storage_reads != before_reads || storage_writes != before_writes)
+            $fatal(1,"IDENTIFY geometry requested image blocks");
         mount(1, 0, 1);
         command_lba(1, 0, 1, 8'hec); expect_error(8'h04);
         if (drive_en != 1) $fatal(1, "unmounted slave still present");
 
-        $display("PASS IDE: actual ide.v, IDENTIFY, LBA/CHS, multi-sector read/write, master/slave, readonly, ranges, MULTIPLE, flush, SRST and timeout (%0d reads/%0d writes)", storage_reads, storage_writes);
+        $display("PASS IDE: actual ide.v, exact mount-time IDENTIFY geometry, LBA/CHS, multi-sector read/write, master/slave, readonly, ranges, MULTIPLE, flush, SRST and timeout (%0d reads/%0d writes)", storage_reads, storage_writes);
         $finish;
     end
     initial begin

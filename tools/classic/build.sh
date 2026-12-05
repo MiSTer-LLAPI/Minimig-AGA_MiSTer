@@ -37,11 +37,16 @@ finish() {
 import pathlib, shutil, sys
 source, target = map(pathlib.Path, sys.argv[1:])
 for path in source.rglob('*'):
-    if path.is_file() and path.suffix in {'.rpt', '.summary', '.json', '.tsv'}:
+    if path.is_file() and path.suffix in {'.rpt', '.summary', '.json', '.tsv', '.sdc', '.txt'}:
         dest = target / path.relative_to(source)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(path), str(dest))
 PY
+ fi
+ if [[ ${CLASSIC_ARCHIVE_PROJECT:-0} == 1 && -d "$work/db" ]]; then
+  if ! python3 "$work/tools/classic/archive_project.py" "$work" "$out" "$cpu" "$stage" > "$out/archive.log" 2>&1; then
+   echo 'Quartus database checkpoint could not be saved; see archive.log.' >&2
+  fi
  fi
  python3 - "$out" "$cpu" "$status" "$stage" <<'PY'
 import datetime, json, pathlib, sys
@@ -49,6 +54,7 @@ out, cpu, status, stage = sys.argv[1:]
 result = {'cpu': cpu, 'exit_code': int(status), 'last_stage': stage,
           'completed_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
           'rbf_packaged': int(status) == 0 and stage == 'packaged',
+          'project_archive_created': (pathlib.Path(out)/'quartus-project.tar.gz').is_file(),
           'hardware_validated': False, 'runtime_pll_modes_validated': False}
 (pathlib.Path(out) / 'build-result.json').write_text(json.dumps(result, indent=2)+'\n')
 PY
