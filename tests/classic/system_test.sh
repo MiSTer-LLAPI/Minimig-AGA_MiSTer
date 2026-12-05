@@ -5,10 +5,12 @@ root=$PWD
 cpu=${1:-fx68k}
 case "$cpu" in fx68k|nuked) ;; *) echo "CPU must be fx68k or nuked" >&2; exit 2;; esac
 builddir=${2:-/tmp/amiga-classic-system-$cpu}
+profile=${3:-a500}
+case "$profile" in a500|a500plus|a600) ;; *) echo "Profile must be a500, a500plus or a600" >&2; exit 2;; esac
 mkdir -p "$builddir"
 builddir=$(cd "$builddir" && pwd)
 python3 tests/classic/prepare_sim.py "$builddir/gen"
-python3 tests/classic/system_rom.py "$builddir/synthetic.rom"
+python3 tests/classic/system_rom.py "$builddir/synthetic.rom" "$profile"
 python3 tests/classic/sources.py "$cpu" "$builddir/gen" > "$builddir/sources.list"
 mapfile -t sources < "$builddir/sources.list"
 sha256sum "${sources[@]}" tests/classic/system_top.sv tests/classic/system_main.cpp \
@@ -29,6 +31,7 @@ verilator --cc --exe --build --no-timing -j "${JOBS:-4}" -O3 --x-assign fast --x
 # Both CPU implementations read their unmodified microcode through readmemh.
 cp rtl/fx68k/microrom.mem rtl/fx68k/nanorom.mem "$builddir/"
 if [[ "$cpu" == nuked ]];then cp rtl/classic/nuked/68k_ncode.txt rtl/classic/nuked/68k_ucode.txt "$builddir/";fi
-args=(synthetic.rom)
+args=(synthetic.rom "--profile=$profile")
 if [[ -n "${SYSTEM_TRACE:-}" ]];then args+=(--trace);fi
+if [[ -n "${SYSTEM_REBOOT:-}" ]];then args+=(--reset-after-pass);fi
 (cd "$builddir" && ./obj/Vclassic_system_tb "${args[@]}" | tee simulation.log)

@@ -44,6 +44,7 @@ module classic_host(
  reg pending_reset=0;
  reg downloading=0;
  reg valid_download=0;
+ reg discard_download=0;
  reg [26:0] count=0;
  reg [7:0] hi_byte=0;
  reg [15:0] word_data=0;
@@ -62,14 +63,16 @@ module classic_host(
  reg [7:0] fifo_data [0:7];
  reg [2:0] fifo_read=0, fifo_write=0;
  reg [3:0] fifo_count=0;
- wire fifo_push = ioctl_download && ioctl_wr && kick && (downloading || start_kick);
+ wire fifo_push = ioctl_download && ioctl_wr && kick && !discard_download && (downloading || start_kick);
  wire fifo_pop = state==IDLE && downloading && !pending_reset &&
                  !pair_pending && fifo_count!=0 && !start_kick;
  wire fifo_room = fifo_count<8 || fifo_pop;
  wire fifo_overflow = fifo_push && !fifo_room && !start_kick;
  // Backpressure also stays asserted through every mirrored write and its
  // final memory acknowledgement. Unknown download indices remain unblocked.
- assign ioctl_wait = ioctl_download && kick && (!valid_download || !downloading || pending_reset ||
+ // A reset aborts an active upload. Let Main drain that file without
+ // accepting its remaining bytes; only a new file-start may replace ROM.
+ assign ioctl_wait = ioctl_download && kick && !discard_download && (!valid_download || !downloading || pending_reset ||
                      state!=IDLE || pair_pending || fifo_count>=4 || io_wait);
  always @(posedge clk) begin
   if(reset) begin fifo_read<=0;fifo_write<=0;fifo_count<=0;end
@@ -118,11 +121,21 @@ module classic_host(
   if(reset_request && !old_reset) pending_reset<=1;
   if(hdd_present!=old_hdd) pending_reset<=1;
   if(reset) begin
-   state<=CONFIG;step<=0;gap<=0;settle<=0;release_cpu<=0;
-   bus_req<=1;io_ena<=0;rom_loaded<=0;rom_error<=0;
+   state<=CONFIG;step<=0;gap<=0;settle<=0;
+   bus_req<=1;io_ena<=0;
+   // Platform reset / PLL relock reinitialises the SDRAM controller, not
+   // its contents. A completed ROM survives and may be released only after
+   // CONFIG reapplies the profile. FPGA power-up still starts with no ROM.
+   // A concurrent/unfinished replacement is invalid even if reset wins
+   // over the normal file-start branch on the same clock edge.
+   if(downloading || (ioctl_download && kick)) begin
+    rom_loaded<=0;rom_error<=1;release_cpu<=0;
+   end else release_cpu<=rom_loaded;
+   discard_download<=ioctl_download && (discard_download || downloading || kick);
    applied_status<=normalized_status;downloading<=0;valid_download<=0;
    pending_reset<=0;pair_pending<=0;count<=0;
   end else begin
+   if(!ioctl_download) discard_download<=0;
    if(ioctl_download && !old_download) begin
     valid_download<=kick;
     if(kick) begin

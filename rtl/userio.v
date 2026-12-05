@@ -402,12 +402,13 @@ reg [7:0] t_memory_config = 8'b0_0_00_01_01;
 reg [5:0] t_ide_config = 0;
 reg [7:0] t_cpu_config = 0;
 reg [5:0] t_chipset_config = 0;
+// These are persistent configuration registers. Module scope also avoids
+// treating declaration initializers inside the process as blocking writes.
+reg [5:0] ide_cfg = 0;
+reg [4:0] cpu_cfg = 0;
 
 // configuration changes only while reset is active
 always @(posedge clk) begin
-	reg [5:0] ide_cfg = 0;
-	reg [4:0] cpu_cfg = 0;
-
 	if (reset) begin
 `ifdef AMIGA_CLASSIC
 		// Preserve the internal configuration protocol, but constrain hardware

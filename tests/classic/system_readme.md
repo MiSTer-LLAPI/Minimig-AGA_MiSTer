@@ -6,10 +6,17 @@ Python 3, Make and a C++ compiler installed:
 ```sh
 tests/classic/system_test.sh fx68k /tmp/classic-system-fx68k
 tests/classic/system_test.sh nuked /tmp/classic-system-nuked
+tests/classic/system_test.sh fx68k /tmp/classic-model-fx68k-plus a500plus
+tests/classic/system_test.sh fx68k /tmp/classic-model-fx68k-a600 a600
+SYSTEM_REBOOT=1 tests/classic/system_test.sh fx68k /tmp/classic-model-a600-reboot a600
 ```
 
-`JOBS` controls compiler parallelism (default 4). `SYSTEM_TRACE=1` prints the
-first 100 CPU reads after the ROM transfer. Each build directory retains
+The optional third argument selects `a500`, `a500plus` or `a600`; the default
+remains A500 OCS. `JOBS` controls compiler parallelism (default 4).
+`SYSTEM_TRACE=1` prints the first 250 chip-bus reads after the ROM transfer and
+each extended-test stage. This passive trace precedes the CPU wrapper's
+Autoconfig data substitution and does not show Fast RAM cycles.
+Each build directory retains
 `build.log`, `simulation.log`, `source.sha256`, the generated ROM and simulator.
 
 ## What the test exercises
@@ -36,6 +43,59 @@ A successful run requires that explicit CPU-written signature, the COLOR00
 write, `rom_loaded=1`, and no ROM-loader error. The testbench does not force the
 CPU PC, registers, bus acknowledgements or completion state.
 
+## Extended model and memory profiles
+
+The Plus and A600 runs use the same top, CPU and HPS download path. They send
+the 128-bit status command through real `hps_io`, requesting 2 MiB Chip RAM
+and 8 MiB Fast RAM. The original default A500 ROM remains byte-for-byte
+unchanged. Extended ROMs perform these additional checks:
+
+| Check | A500 Plus | A600 |
+| --- | --- | --- |
+| ECS DENISEID | Required | Required |
+| Distinct contents in all four 512 KiB Chip RAM banks and the top word | Required | Required |
+| Zorro II Autoconfig size/type and assignment to `$200000` | 8 MiB Fast | 8 MiB Fast |
+| Fast RAM words/longwords, a 64-bit DDR boundary, both byte lanes and `$9FFFFF` | Required | Required |
+| Chip RAM contents preserved after Fast RAM accesses | Required | Required |
+| Native Gayle/IDE register selection | Must remain absent | Must be present |
+| Gayle ID sequence and configuration register readback | Unmapped accesses only | Required |
+| ATA IDENTIFY, CS1/CS2 status and IRQ acknowledgement | Not exposed | Required |
+| Native CS2 software reset and ATA reset signature | Not exposed | Required |
+
+The bench passively counts accepted DDR read commands and write beats after
+the Autoconfig stage begins. Both counts must be nonzero, in addition to all
+guest comparisons succeeding; a cached or incorrectly aliased substitute
+cannot pass without using the DDR port. It also checks the applied status and
+actual IDE configuration (`0` for Plus, `3` for A600 with master mounted).
+The latter guards against simulation tools incorrectly treating initialized
+local configuration registers as fresh values on every clock.
+
+Both extended profiles receive metadata for a synthetic 1 MiB raw master HDF
+through the generic HPS mount commands. The A600 IDENTIFY check reads all
+256 words and verifies selected capability/capacity fields; no disk block is
+requested or supplied. Mounting the same metadata on Plus proves that media
+presence does not accidentally expose native IDE there. These checks cover
+controller integration and register decode, not filesystem or block I/O.
+
+Stage numbers printed by the CPU are: `1` Chip RAM, `2` Fast RAM, `3` model
+registers, `4` A600 IDENTIFY, and `5` A600 software reset. Any failed guest
+comparison writes `0xbad00001`; a stalled device polling loop reaches the
+simulator timeout. No unmapped read value is assumed.
+
+## Reset without another upload
+
+`SYSTEM_REBOOT=1` adds a second execution after the first CPU-written PASS.
+The driver pulses the public `RESET` input, verifies the guest is held in
+reset with its completed ROM still valid, and waits for a new PASS from the
+entire diagnostic. It sends no second ROM upload, status command or image
+mount. The ROM bytes in SDRAM and image metadata must survive while their
+controllers reinitialise. This regression catches a frontend that loses `rom_loaded` on a
+platform reset and consequently leaves the guest halted indefinitely.
+
+The mode models a board reset with continuing clocks; the PLL model keeps
+`locked` asserted. It does not simulate analog PLL relock, a stopped clock,
+power loss or FPGA reconfiguration.
+
 ## Simulation models and limits
 
 The existing system-test SDRAM/DDR models provide memory-device behaviour.
@@ -46,6 +106,9 @@ Altera RAM simulation model replaces the vendor primitive.
 
 This test establishes integration under these digital models. It is not a
 Quartus synthesis/timing result, physical DE10-Nano test, Kickstart/AmigaOS
-compatibility result, or validation of an entire software library. The default
-profile is A500 OCS. Separate directed suites cover the model configuration,
-controllers, IDE and ADF read/write paths.
+compatibility result, or validation of an entire software library. These
+memory checks sample boundaries and byte lanes rather than exhaustively
+testing every memory cell, DMA interaction or CPU instruction. The extended
+profiles exercise two specific maximum-memory configurations, not every
+menu combination. Separate directed suites cover the model configuration,
+controllers, IDE block service and ADF read/write paths.

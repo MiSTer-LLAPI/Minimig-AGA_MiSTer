@@ -21,6 +21,12 @@ module classic_system_tb
 	output hps_wait,
 	output rom_loaded,
 	output rom_error,
+	output [15:0] applied_status_low,
+	output [5:0] configured_ide,
+	output reg [31:0] ddr_read_commands = 0,
+	output reg [31:0] ddr_write_beats = 0,
+	output reg [31:0] ide_selected_cycles = 0,
+	output reg [31:0] gayle_selected_cycles = 0,
 
 	// the CPU's chip bus writes, one pulse each at the end of the cycle
 	output reg        mon_wr = 1'b0,
@@ -47,6 +53,8 @@ module classic_system_tb
 assign dbg_turbo = 2'd0;
 assign rom_loaded = emu.classic_rom_loaded;
 assign rom_error = emu.classic_rom_error;
+assign applied_status_low = emu.frontend.applied_status[15:0];
+assign configured_ide = emu.minimig.ide_config;
 assign hps_wait = HPS_BUS[37];
 assign dbg_cachecfg  = emu.cachecfg;
 assign dbg_cpu_rst   = emu.cpu_rst;
@@ -181,6 +189,24 @@ ddr3_model ddr3
 	.be         (dd_be),
 	.we         (dd_we)
 );
+
+// Passive observers verify that guest Fast RAM accesses actually reach the
+// DDR interface, and that only the A600 profile selects native Gayle/IDE.
+// They neither preload memory nor alter the CPU or its acknowledgements.
+always @(posedge dd_clk) begin
+	if (reset) begin ddr_read_commands <= 0; ddr_write_beats <= 0; end
+	else begin
+		if (dd_rd && !dd_busy) ddr_read_commands <= ddr_read_commands + 1'd1;
+		if (dd_we && !dd_busy) ddr_write_beats <= ddr_write_beats + 1'd1;
+	end
+end
+always @(posedge emu.clk_sys) begin
+	if (reset) begin ide_selected_cycles <= 0; gayle_selected_cycles <= 0; end
+	else if (emu.minimig.cpu_rd || emu.minimig.cpu_hwr || emu.minimig.cpu_lwr) begin
+		if (emu.minimig.sel_ide) ide_selected_cycles <= ide_selected_cycles + 1'd1;
+		if (emu.minimig.sel_gayle) gayle_selected_cycles <= gayle_selected_cycles + 1'd1;
+	end
+end
 
 // the CPU's chip bus (cpu_wrapper's outputs): a write cycle, reported when
 // AS goes away
