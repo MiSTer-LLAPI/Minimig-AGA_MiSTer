@@ -117,6 +117,11 @@ int main(int argc,char **argv) {
     if(rom.size()!=0x40000){fprintf(stderr,"Expected synthetic 256 KiB ROM\n");return 2;}
     top=new Vclassic_system_tb;
     top->reset=1;top->hps_fpga=0;top->hps_uio=0;top->hps_strobe=0;top->hps_din=0;
+    // Execute the PLL model's initial assignments with its clocks still low.
+    // Otherwise the first half() drives a rising edge before the first eval(),
+    // which overwrites c114/csys back to zero and starts csys alone at phase 1.
+    // Settling first preserves the intended coincident phase-0 clock edges.
+    top->clk_50=0;top->eval();
     cycles(64);top->reset=0;cycles(1000);
     // Generic Main status protocol. Extended profiles deliberately request
     // 2 MiB Chip and 8 MiB Fast RAM; no internal configuration is forced.

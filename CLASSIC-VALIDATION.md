@@ -271,6 +271,28 @@ CPU/profile system run now includes it, without disabling checks during reset.
 The new full-system execution and fitted constraint readback remain separate
 gates for the next revision.
 
+### System-runner clock initialization correction
+
+The first CI system runs of `1e42ddb` stopped at the new monitor's 4:1 clock
+ratio assertion; the functional suites, including the directed SDRAM test,
+passed. A trace using the same compiled full-system model reproduced the
+cause: the runner drove both clocks high before its first `eval()`, whose
+PLL-model initial assignments drove them low again. The next system rising
+edge therefore followed only three fast edges. This was an incomplete first
+simulation period, before ROM upload, rather than a guest-program result.
+
+The runner now evaluates the model once with clocks low before generating its
+first edge. The monitor is byte-identical and no assertion is disabled. Local
+FX68K A600 and A500 Plus each completed boot and reboot without reupload:
+4,697,253 and 4,691,559 row captures respectively passed, including both resets.
+Each of the four boots performed 12 DDR reads and 22 write beats; A600 exposed
+IDE/Gayle and Plus did not. The 1,152-case directed sweep and all three negative
+controls remained valid. Nuked and JTFRAME still require the corrected CI run.
+Only the C++ test driver and its documentation changed; the fitted RTL and SDC
+from `1e42ddb` are unaffected. A later recheck can use explicitly identified
+passing simulations of the current commit while retaining the original fit's
+identity and the unchanged synthesis-input checks.
+
 ### Platform clock diagnostics
 
 Each first fit also reports 3,713 `no_clock` and 86 `multiple_clock` diagnostics.

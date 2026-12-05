@@ -110,9 +110,17 @@ setup start/end 1/1 and hold start/end 0/0. Any other unmarked SDC fails. This
 lets the new auditor examine an unchanged old fit without retroactively
 claiming that the fit contains the new exception.
 
-The evidence files are `sdram-output-paths.tsv`, `sdram-output-absent.tsv` and
-`sdram-output-complete.tsv`. A failed query or contract check leaves the
-partial data but no completion marker and stops the audit before acceptance.
+The evidence files are `sdram-output-paths.tsv`, `sdram-output-absent.tsv`,
+`sdram-output-endpoints.tsv`, `sdram-output-path-identities.tsv` and
+`sdram-output-complete.tsv`. The real 17.0.2 tool returns `node_...` IDs for
+path endpoints and `reg_...` IDs for register collections. The auditor joins
+these by exact API type/name, containing cell name/type, and all four edge
+list signatures. It never substitutes ID prefixes. Both identities and the
+path fields are written before rejecting an inconsistency.
+
+A failed query or contract check leaves the partial data but no completion
+marker and stops the audit before acceptance. The independent platform
+collector still runs so that one API mismatch does not hide its evidence.
 The path API and its clock/multicycle fields are documented in the Quartus 17
 [`get_timing_paths`][2] and [`get_path_info`][3] references. The initial local
 checks use synthetic API responses; real Quartus execution remains required.

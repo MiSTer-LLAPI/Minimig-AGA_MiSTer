@@ -105,6 +105,12 @@ registered output, including any pending comparison at the end of simulation.
 Reset never disables these checks; the reset counter reports sampled pulses,
 so a shorter pulse need not increment it.
 
+Before generating the first clock edge, the C++ runner evaluates the model
+with the clocks low. This completes the PLL simulation model's initial
+assignments before driving its public clock registers. Driving them before
+that initial evaluation would discard the first fast edge and produce a
+partial first system-clock period, which the monitor correctly rejects.
+
 `bash tests/classic/sdram_phase_test.sh` runs a separate lightweight regression
 using the real Amiga clock generator and SDRAM controller. Four initial clock
 alignments each exercise 288 reset timing/duration pairs. The passing run

@@ -31,6 +31,11 @@ on:
         required: false
         type: string
         default: ''
+      validation_run:
+        description: 'Optional passed simulation run of this exact commit for a recheck after test-only changes'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -58,6 +63,7 @@ jobs:
         run: |
           python3 tools/classic/test_build_tools.py
           python3 tools/classic/test_recheck_tools.py
+          python3 tools/classic/test_ci_provenance.py
       - name: Run functional and integration suites
         env:
           CLASSIC_TEST_DIR: ${{ runner.temp }}/classic-functional
@@ -75,8 +81,8 @@ jobs:
           path: ${{ runner.temp }}/classic-functional/
 
   system:
-    # A recheck proves source identity and requires the original simulation
-    # jobs to have passed before it can restore a fitted database.
+    # A recheck proves synthesis identity and requires passed simulations
+    # from the original run or an explicitly supplied run of this commit.
     if: ${{ inputs.recheck_run == '' }}
     runs-on: ubuntu-24.04
     # Ubuntu 24.04's Verilator predates PROCASSWIRE support. Debian trixie
@@ -175,6 +181,7 @@ jobs:
         env:
           CPU: ${{ matrix.cpu }}
           CLASSIC_RECHECK_RUN: ${{ inputs.recheck_run }}
+          CLASSIC_VALIDATION_RUN: ${{ inputs.validation_run }}
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$CLASSIC_RECHECK_RUN" =~ ^[0-9]+$ ]]
@@ -184,22 +191,21 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CLASSIC_RECHECK_RUN/jobs?per_page=100" > "$prior/source-jobs.json"
           mkdir -p output_files/classic-ci
           cp "$prior/source-run.json" "$prior/source-jobs.json" output_files/classic-ci/
-          run_number=$(python3 - "$prior" "$CPU" "$CLASSIC_RECHECK_RUN" <<'PY'
-          import json, os, pathlib, sys
-          prior, cpu, run_id = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
-          run = json.loads((prior/'source-run.json').read_text())
-          jobs = json.loads((prior/'source-jobs.json').read_text())
-          assert run['id'] == run_id and run['repository']['full_name'] == os.environ['GITHUB_REPOSITORY']
-          assert run['path'] == '.github/workflows/amiga-classic.yml', 'Wrong source workflow'
-          assert jobs['total_count'] == len(jobs['jobs']), 'Incomplete source job list'
-          for name in ('functional', 'system ('+cpu+')'):
-              matches = [job for job in jobs['jobs'] if job['name'] == name]
-              assert len(matches) == 1 and matches[0]['conclusion'] == 'success', 'Original simulation not passed: '+name
-              assert matches[0]['head_sha'] == run['head_sha'], 'Simulation source mismatch'
-          assert isinstance(run['run_number'], int) and run['run_number'] > 0
-          print(run['run_number'])
-          PY
-          )
+          validation_args=()
+          if [[ -n "$CLASSIC_VALIDATION_RUN" ]]; then
+            [[ "$CLASSIC_VALIDATION_RUN" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CLASSIC_VALIDATION_RUN" > output_files/classic-ci/validation-run.json
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CLASSIC_VALIDATION_RUN/jobs?per_page=100" > output_files/classic-ci/validation-jobs.json
+            validation_args=(--validation-run output_files/classic-ci/validation-run.json
+              --validation-jobs output_files/classic-ci/validation-jobs.json
+              --validation-id "$CLASSIC_VALIDATION_RUN")
+          fi
+          run_number=$(python3 tools/classic/ci_provenance.py \
+            --fit-run output_files/classic-ci/source-run.json \
+            --fit-jobs output_files/classic-ci/source-jobs.json \
+            --fit-id "$CLASSIC_RECHECK_RUN" --repository "$GITHUB_REPOSITORY" \
+            --cpu "$CPU" --head-sha "$GITHUB_SHA" \
+            --output output_files/classic-ci/ci-validation.json "${validation_args[@]}")
           gh run download "$CLASSIC_RECHECK_RUN" --repo "$GITHUB_REPOSITORY" \
             --name "AmigaClassic-quartus-$CPU-$run_number" --dir "$prior"
           python3 - "$prior" "$CPU" <<'PY'

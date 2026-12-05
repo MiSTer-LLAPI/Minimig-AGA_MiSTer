@@ -150,6 +150,20 @@ three timing-auditor files, runs TimeQuest and applies the gate. Only after
 acceptance does it run the Quartus assembler on that database to regenerate
 the programming image. There is no map, fit or pre-flow-script invocation.
 
+CI normally requires the original fit run's functional and matching CPU system
+jobs to have passed. A corrected test harness can instead be validated by a
+simulation-only run of the **exact current commit**. Supply that completed run
+as `validation_run` alongside `recheck_run`. It must be a successful `push` or
+`workflow_dispatch` run; PR merge checkouts cannot serve as this proof.
+Its functional and matching CPU
+system jobs must both pass; skipped, failed, missing or duplicate jobs reject
+the recheck. The repository, workflow, run IDs and job/source SHAs are checked.
+`ci-validation.json` records the original fit and later simulation identities
+separately. This option changes only the source of simulation evidence:
+`restore_project.py` still requires every synthesis input and constraint to
+match the original fit. A test-only correction does not require another fit;
+an HDL or SDC correction still does.
+
 `source-manifest.json` continues to identify the original fit.
 `recheck-provenance.json` separately records its checkpoint hash and source
 commit, the new auditor commit/hashes and the verified input set.
