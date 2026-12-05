@@ -16,10 +16,16 @@ on:
   workflow_dispatch:
     inputs:
       quartus:
-        description: 'Also compile both RBF variants with Quartus (several hours; artifacts only)'
+        description: 'Also compile RBF variants with Quartus (artifacts only)'
         required: true
         type: boolean
         default: false
+      cpu:
+        description: 'Quartus target; simulations always cover all integrated CPUs'
+        required: true
+        type: choice
+        default: all
+        options: [all, fx68k, nuked]
 
 permissions:
   contents: read
@@ -65,7 +71,7 @@ jobs:
     # Ubuntu 24.04's Verilator predates PROCASSWIRE support. Debian trixie
     # supplies the same 5.032 series used for the local full-system tests.
     container: debian:trixie-slim
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +107,20 @@ jobs:
           out="$RUNNER_TEMP/classic-$CPU/system"
           mkdir -p "$out"
           bash tests/classic/system_test.sh "$CPU" "$out" 2>&1 | tee "$out/runner.log"
+      - name: Check Plus and A600 memory, IDE and retained-ROM reboot
+        env:
+          CPU: ${{ matrix.cpu }}
+        run: |
+          # Profiles are runtime inputs to the same compiled simulator. Keep
+          # each result separate and avoid compiling identical HDL three times.
+          out="$RUNNER_TEMP/classic-$CPU/system"
+          for profile in a500plus a600; do
+            python3 tests/classic/system_rom.py "$out/$profile.rom" "$profile"
+            args=("$profile.rom" "--profile=$profile")
+            if [[ "$profile" == a600 ]]; then args+=(--reset-after-pass); fi
+            (cd "$out" && ./obj/Vclassic_system_tb "${args[@]}") 2>&1 | tee "$out/simulation-$profile.log"
+          done
+          (cd "$out" && sha256sum synthetic.rom a500plus.rom a600.rom) > "$out/rom.sha256"
       - name: Keep full-system logs and source hashes
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -116,14 +136,16 @@ jobs:
 
   quartus:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.quartus }}
-    needs: [functional, system]
+    # Synthesis and simulation can run independently. A candidate is verified
+    # only when this complete workflow succeeds; parallel compilation exposes
+    # tool-specific errors without waiting for the long ROM-transfer tests.
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        cpu: [fx68k, nuked]
+        cpu: ${{ fromJSON(inputs.cpu == 'fx68k' && '["fx68k"]' || inputs.cpu == 'nuked' && '["nuked"]' || '["fx68k","nuked"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

@@ -112,6 +112,12 @@ writes have completed. An eight-byte FIFO retains bytes already in flight
 when HPS backpressure rises. Invalid size, non-contiguous addresses or FIFO
 overflow hold the CPU and report a ROM error.
 
+A platform reset preserves a completed ROM in SDRAM, reapplies the machine
+configuration and restarts the CPU without another upload. A reset during a
+replacement invalidates that image and discards the remaining transfer until
+file-end; a new complete upload can then recover. This retention applies to a
+reset with memory contents preserved, not FPGA reconfiguration or power loss.
+
 The loader does not decrypt encrypted ROM containers and does not accept a
 1 MiB combined CD32/CDTV image. No Commodore ROM is included. The system
 simulation generates its own small test program in a padded ROM image.
@@ -201,6 +207,8 @@ bash tests/classic/lint.sh fx68k
 bash tests/classic/lint.sh nuked
 bash tests/classic/system_test.sh fx68k /tmp/classic-system-fx68k
 bash tests/classic/system_test.sh nuked /tmp/classic-system-nuked
+bash tests/classic/system_test.sh fx68k /tmp/classic-system-plus a500plus
+SYSTEM_REBOOT=1 bash tests/classic/system_test.sh nuked /tmp/classic-system-a600 a600
 ```
 
 The functional runner includes complete 256/512 KiB ROM-transfer tests and
@@ -218,7 +226,10 @@ separate from synthesised RTL.
 Quartus instructions and the manual build gate are supplied in
 [`tools/classic/`](tools/classic/). A fit must pass its timing check before
 an RBF is considered for hardware testing. This environment has no Quartus
-installation, so that gate has not been run here.
+installation; the GitHub Actions workflow runs Quartus 17 in an isolated
+container. The first attempts exposed Python 3.5 path handling and generate
+syntax incompatibilities, now corrected. Consult the validation record and
+the actual workflow result before treating any build as accepted.
 
 ## Provenance
 

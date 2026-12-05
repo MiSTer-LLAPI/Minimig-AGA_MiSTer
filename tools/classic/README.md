@@ -70,18 +70,27 @@ avoid presenting an old success as a new build.
 The gate regression uses synthetic audit records and exercises negative slack,
 missing paths, missing/wrong clocks, incomplete corners and malformed reports.
 It validates rejection behaviour; it does **not** substitute for running Quartus.
-The Quartus flow itself has not been executed in the development environment.
+The Quartus flow runs through GitHub Actions; initial attempts exposed staging
+and RTL-parser compatibility errors, recorded in
+[the validation record](../../CLASSIC-VALIDATION.md). They have not yet produced
+a fitted timing result. The local development environment has no Quartus.
 
 ## GitHub Actions
 
 `.github/workflows/amiga-classic.yml` runs functional suites and a separate
-FX68K/Nuked elaboration plus full-system simulation matrix. The simulator jobs
+FX68K/Nuked elaboration plus full-system simulation matrix. Each CPU runs A500,
+A500 Plus and A600 diagnostics using one compiled simulator; A600 also repeats
+the full diagnostic after external RESET without reuploading its ROM. The simulator jobs
 use Debian trixie, whose official Verilator package is in the 5.032 series,
 and verify the installed version. Logs and source hashes are retained as
 artifacts.
 
-The expensive Quartus matrix runs only through **Run workflow → quartus=true**,
-after the simulation jobs succeed. It uses the repository's existing
+The expensive Quartus matrix runs only through **Run workflow → quartus=true**.
+Select `cpu=all` or a single target for a focused build. Compilation runs in
+parallel with simulation so tool-specific failures are visible promptly.
+**The complete workflow must succeed before its candidate is treated as
+verified**; a green Quartus job alone does not establish passing simulations.
+It uses the repository's existing
 `ghcr.io/raetro/quartus:17.0` tool image, records the resolved image identity and
 invokes that exact local image. The tag is not represented as an immutable
 upstream digest. The workflow retains reports and timing-gated RBFs as artifacts;

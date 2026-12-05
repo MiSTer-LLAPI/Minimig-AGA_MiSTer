@@ -10,7 +10,7 @@ The commands below were run locally against the new Classic source, using
 | Check | Result | What it establishes |
 | --- | --- | --- |
 | `tests/classic/baseline_test.sh` | PASS | Classic configuration clamps; 24-bit wrapper/Autoconfig policy using a CPU fixture; real Gayle one-channel CS1/CS2 and 16-bit behaviour |
-| `tests/classic/host_test.sh` | PASS | 256 model/RAM cases; real userio/68000 bridge framing; complete 256/512 KiB ROM maps; in-flight FIFO bytes, final acknowledgement, invalid input and reset policy |
+| `tests/classic/host_test.sh` | PASS | 256 model/RAM cases; real userio/68000 bridge framing; complete 256/512 KiB ROM maps; in-flight FIFO bytes, final acknowledgement, invalid input, retained-ROM reset and interrupted-upload recovery |
 | `tests/classic/floppy_test.sh` | PASS | Independent MFM vectors, checksums, block backpressure, ADF read/write and routing; actual Paula/FIFO register-started DMA, word sync and completed sector writes |
 | `tests/classic/ide_test.sh` | PASS | Real `ide.v`: IDENTIFY, CHS/LBA, multi-sector reads/writes, master/slave, read-only media, bounds, MULTIPLE, flush response, reset and timeout |
 | `tests/classic/input_bridge.sh` | PASS | Key mapping, make/break queue/pacing and actual CIA SDR capture, Caps Lock, modifiers, mouse deltas/buttons and reset chord |
@@ -24,8 +24,12 @@ The commands below were run locally against the new Classic source, using
 | `tests/classic/lint.sh nuked` | PASS with warnings | Full Classic Nuked HDL elaboration under Verilator compatibility models |
 | `tests/classic/system_test.sh fx68k` | PASS | Real HPS ROM upload and integrated CPU/chipset boot under digital memory/PLL models |
 | `tests/classic/system_test.sh nuked` | PASS | Real HPS upload and integrated CPU/chipset boot after aligning the CPU read-data phase with the bridge |
+| FX68K A500 Plus system profile | PASS | 2 MiB Chip non-aliasing; 8 MiB Fast Autoconfig and actual DDR accesses; native IDE/Gayle absent despite mounted HDF metadata |
+| FX68K A600 system profile with reboot | PASS twice | Same memory checks; Gayle and ATA IDENTIFY/status/software reset; public RESET followed by a second complete diagnostic without reupload |
+| Nuked A600 system profile with reboot | PASS twice | Same A600 diagnostic and retained-ROM reboot through the independent CPU implementation |
 | `tools/classic/test_build_tools.py` | PASS | Nine synthetic timing-acceptance regressions, including negative slack, missing clocks/corners, incomplete data and non-finite values; no actual synthesis |
-| Quartus synthesis, fitter and static timing | NOT RUN | Quartus is unavailable in this environment |
+| Quartus analysis and synthesis | First attempts failed; fixes prepared | Quartus 17.0.2 Build 602 reached RTL parsing after correcting Python 3.5 staging; explicit generate blocks address the next errors |
+| Quartus fitter and static timing | NOT REACHED | No resource or slack result yet; no RBF accepted |
 | Main OSD rendering and persistence on DE10-Nano | NOT RUN | Generic Main protocol/source reviewed; requires actual RBF and hardware |
 | Physical SNAC and LLAPI adapters | NOT RUN | Logic simulation is not an electrical/wire-protocol test |
 | Kickstart, AmigaOS, games and demos | NOT RUN | System test uses an original synthetic diagnostic ROM |
@@ -63,6 +67,54 @@ The system runner records `source.sha256`, `build.log` and `simulation.log`
 with each invocation. Reproduction instructions and model details are in
 [tests/classic/system_readme.md](tests/classic/system_readme.md).
 
+## Plus, A600 and reset follow-up
+
+The extended profiles request 2 MiB Chip and 8 MiB Fast through actual HPS
+status commands. All three final runs (FX68K Plus, FX68K A600 and Nuked A600)
+passed guest-written memory comparisons and observed seven DDR read commands
+and fifteen write beats per execution. Plus selected neither native IDE nor
+Gayle; each A600 execution observed 1120 IDE and 20 Gayle selected cycles.
+The ATA test consumes IDENTIFY generated from mounted image metadata; it does
+not perform full-system disk block or filesystem I/O.
+
+Both A600 CPUs also completed the whole diagnostic again after the public
+RESET input, with no second ROM upload, status command or image mount. Cold
+boot completed at 581.934/581.935 ms and reboot at 662.119 ms simulated time.
+The directed host test first failed against the original RTL, which cleared
+`rom_loaded` and retained the CPU on reset. It passes with ROM validity and
+post-configuration release retained, including interrupted-upload handling.
+
+The IDE checks exposed a Verilator 5.032 interpretation of initialized local
+registers in `userio`: the inherited BLKANDNBLK waiver left IDE configuration
+constant. A minimal Icarus/Verilator reproduction established the difference.
+Moving `ide_cfg` and `cpu_cfg` to module scope preserves their initialization
+and logic and makes actual A600 configuration visible. No new waiver or
+hardware IDE failure is claimed.
+
+These final local system runs precede the subsequent syntax-only change to
+explicit generate blocks in `classic_frontend.sv` and `classic_adf.sv`. Source
+manifests record that distinction; the updated frontend passed full-core
+elaboration and the ADF change passed the codec, bridge and real-Paula suites.
+CI now runs all three profiles for each integrated CPU, reusing one compiled
+simulator, and adds the retained-ROM reboot to A600.
+
+## First Quartus attempts
+
+The branch is published. The
+[initial full workflow](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47545338415)
+passed functional and both A500 system jobs, then stopped at Python 3.5's
+`shutil` rejection of Path objects. Commit `cdd62ed` converts those paths to
+strings. The
+[next full workflow](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47546446793)
+again passed all simulation jobs and reached Quartus analysis. Both CPUs
+reported the same inline `genvar`/implicit generate parsing errors. Commit
+`1d759d3` retains the loops and their labels while spelling the declarations
+and generate blocks explicitly. Neither attempt reached fitting or timing.
+
+Quartus also reported ten unrecognized `async_reg` attributes per target.
+The physical synchronizer implementation remains to be inspected after fit;
+those warnings are not evidence of completed CDC or external-interface timing.
+
 ## Limits and remaining gates
 
 Verilator warnings remain in inherited RTL. The simulation waivers handle
@@ -71,11 +123,11 @@ are not timing exceptions and do not establish that the FPGA can meet its
 clock constraints. Simulation models are used only for simulation; the
 original synthesised SDRAM RTL is unchanged.
 
-The complete-system test currently uses the default A500 OCS profile. The
-separate configuration, IDE and input suites cover their listed cases;
-they do not convert the system test into complete A500 Plus/A600 software
-validation. Fast RAM has directed mapping tests but still requires full
-software and DDR stress testing on hardware.
+Complete-system tests cover the default A500 OCS and the specific Plus/A600
+maximum-memory profiles above. Separate configuration, IDE and input suites
+cover their listed cases. These checks do not establish complete model or
+software compatibility. Fast RAM still requires extensive software and DDR
+stress testing on hardware.
 
 The Jotego characterization's success means its observations are repeatable.
 The phase-boundary counterexample remains a reason **not** to enable the
