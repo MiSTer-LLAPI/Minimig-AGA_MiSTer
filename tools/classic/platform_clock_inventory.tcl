@@ -29,11 +29,17 @@
 # The web 17.0 help also describes -stop_at_clocks, but the installed 17.0.2
 # Lite executable rejects it. Only its observed supported options are used.
 # Unbounded fanins are NOT assumed to stop at generated-clock target nodes.
+# Clock-route walks below use the documented node/edge IDs directly. They
+# stop at measured clock targets and retain all other terminal nodes as
+# unresolved evidence, including clock-mux control registers.
 
 namespace eval ::classic_platform_clocks {
     variable streams {}
     variable cell_cache {}
     variable target_clocks {}
+    variable target_keys {}
+    variable identity_cache {}
+    variable identity_ids {}
     variable failures {}
     variable endpoint_cache {}
     variable hps_edge_nodes {}
@@ -107,6 +113,21 @@ proc ::classic_platform_clocks::export_fanin_help {directory} {
     puts "CLASSIC_GET_FANINS_HELP_END"
     close $channel
     if {$failed} { unproved get_fanins "Could not export installed get_fanins help" }
+}
+
+proc ::classic_platform_clocks::export_node_help {directory} {
+    set channel [open [file join $directory platform-clock-node-api-help.txt] w]
+    foreach command {get_node_info get_edge_info get_registers get_pins get_fanouts} {
+        puts $channel "Command: $command -long_help"
+        puts "CLASSIC_NODE_API_HELP_BEGIN $command"
+        set failed [catch {uplevel #0 [list $command -long_help]} result]
+        puts $channel "Return code: $failed"
+        puts $channel $result
+        if {$result ne ""} { puts $result }
+        puts "CLASSIC_NODE_API_HELP_END $command"
+        if {$failed} { unproved $command "Could not export installed node API help" }
+    }
+    close $channel
 }
 
 # Export the constraints currently loaded in the timing engine. Expansion is
@@ -203,66 +224,186 @@ proc ::classic_platform_clocks::clock_edges {node node_name} {
     return [llength $edges]
 }
 
-# Query a singleton by its full name, then verify the result by object ID.
-# A pattern/escaping mismatch cannot silently widen the traversal.
-proc ::classic_platform_clocks::singleton {kind node name} {
+# A pin-only collection is retained for supplementary get_fanins/no_logic
+# diagnostics. Clock-route proof does not depend on re-querying a register's
+# printed name: 17.0.2 reports DDIO entity:instance names which get_registers
+# does not necessarily match. Node/edge APIs accept the actual IDs directly.
+proc ::classic_platform_clocks::singleton_pin {node name} {
     set pattern [list [literal_pattern $name]]
-    if {$kind eq "reg"} {
-        set collection [get_registers -no_duplicates -nowarn $pattern]
-    } elseif {$kind eq "pin"} {
-        set collection [get_pins -compatibility_mode -no_duplicates -nowarn $pattern]
-    } else { error "Unsupported singleton kind: $kind" }
+    set collection [get_pins -compatibility_mode -no_duplicates -nowarn $pattern]
     set ids {}
     foreach_in_collection member $collection { lappend ids $member }
     if {[llength $ids] != 1 || [lindex $ids 0] ne $node} {
-        error "Full-name $kind query did not identify exactly $name (ID $node): $ids"
+        error "Full-name pin query did not identify exactly $name (ID $node): $ids"
     }
     return $collection
 }
 
-# Terminal fanins are compared with actual clock target IDs, never name guesses.
-# Lite 17.0.2 has no stop-at-clocks option: a traversal may continue through a
-# generated-clock target and reach an earlier root or a hard-IP model register.
-# Such a result is retained as observed; it must not be relabelled as the
-# intervening generated clock. Unmatched fanins have an empty clock_name.
-proc ::classic_platform_clocks::clock_roots {owner route collection {through ""}} {
-    variable target_clocks
-    if {$through eq ""} {
-        set roots [get_fanins -clock $collection]
-    } else {
-        set roots [get_fanins -clock \
-            -through [list [literal_pattern $through]] $collection]
+# Quartus can return kpr_N from fanin/fanout queries and reg_N/port_N from
+# other collections. No string-prefix conversion is valid evidence of their
+# identity. Resolve the actual API type and exact full name, retain every ID,
+# and require aliases to agree on their containing cell and all edge lists.
+proc ::classic_platform_clocks::node_key {node} {
+    variable identity_cache
+    variable identity_ids
+    if {![dict exists $identity_cache $node]} {
+        set type [get_node_info -type $node]
+        set name [get_node_info -name $node]
+        set key [list $type $name]
+        set cell ""
+        set cell_name ""
+        set cell_type ""
+        if {$type ne "port"} {
+            if {$type eq "pin"} { set cell [get_pin_info -parent_cell $node] } \
+            else { set cell [get_node_info -cell $node] }
+            set cell_name [get_cell_info -name $cell]
+            set cell_type [get_cell_info -wysiwyg_type $cell]
+        }
+        set signature [list $cell_name $cell_type]
+        foreach kind {clock synch asynch fanout} {
+            lappend signature [lsort -unique [get_node_info -${kind}_edges $node]]
+        }
+        if {[dict exists $identity_ids $key] && \
+            [dict get $identity_ids $key signature] ne $signature} {
+            error "Different fitted objects share exact type/name: $type $name"
+        }
+        dict set identity_ids $key signature $signature
+        dict set identity_cache $node $key
+        row identities [list $node $type $name $cell $cell_name $cell_type]
     }
+    return [dict get $identity_cache $node]
+}
+
+proc ::classic_platform_clocks::target_names {node} {
+    variable target_keys
+    set key [node_key $node]
+    if {[dict exists $target_keys $key]} { return [dict get $target_keys $key] }
+    return {}
+}
+
+# Walk only the starting register's CLOCK edges. At intervening non-register
+# nodes retain every incoming edge kind: dropping a mux control/data arc by
+# its name would hide evidence. Stop at actual generated/base-clock targets,
+# other registers/ports, or nodes without incoming edges. All non-target
+# terminals remain unmapped. A through-node is identified by its API ID and
+# exact type/name, not by a wildcard. Reconvergent paths retain the through
+# state separately, so a bypass cannot be mistaken for a through route.
+proc ::classic_platform_clocks::clock_roots {owner route start {through ""}} {
+    set start_key [node_key $start]
+    set through_key ""
+    if {$through ne ""} { set through_key [node_key $through] }
+    set initial_passed [expr {$through eq "" || $start_key eq $through_key}]
+    set queue [list [list $start $initial_passed]]
+    set seen {}
+    set graph {}
+    set terminals {}
     set names {}
     set root_ids {}
+    set root_keys {}
     set unmapped 0
-    foreach_in_collection root $roots {
-        lappend root_ids $root
-        set root_name [get_node_info -name $root]
-        set root_type [get_node_info -type $root]
-        if {[dict exists $target_clocks $root]} {
-            foreach clock [dict get $target_clocks $root] {
-                lappend names $clock
-                row roots [list $owner $route $root_name $root_type $clock]
-            }
+    set bypass_terminals 0
+    set traversed_edges 0
+    set through_seen $initial_passed
+    for {set at 0} {$at < [llength $queue]} {incr at} {
+        lassign [lindex $queue $at] node passed
+        set key [node_key $node]
+        if {$through ne "" && $key eq $through_key} { set passed 1; set through_seen 1 }
+        set state [list $key $passed]
+        if {[dict exists $seen $state]} { continue }
+        dict set seen $state 1
+        dict set graph $state {}
+        if {[dict size $seen] > 4096} { error "Clock walk node limit exceeded for $owner/$route" }
+        set clocks [target_names $node]
+        set kind [lindex $key 0]
+        set edges {}
+        set reason ""
+        if {[llength $clocks]} {
+            set reason clock_target
+        } elseif {$key ne $start_key && ($kind eq "reg" || $kind eq "port")} {
+            set reason non_clock_keeper
         } else {
-            incr unmapped
-            row roots [list $owner $route $root_name $root_type ""]
+            set kinds [expr {$key eq $start_key && $kind eq "reg" ? [list clock] : [list clock synch asynch]}]
+            set edge_seen {}
+            foreach edge_kind $kinds {
+                foreach edge [get_node_info -${edge_kind}_edges $node] {
+                    if {[dict exists $edge_seen $edge]} { error "Duplicate incoming edge for $owner/$route: $edge" }
+                    dict set edge_seen $edge 1
+                    lappend edges [list $edge_kind $edge]
+                }
+            }
+            if {![llength $edges]} { set reason no_incoming_edges }
+        }
+        if {$reason ne ""} {
+            row walk-terminals [list $owner $route $node [lindex $key 1] $kind $passed $reason [join $clocks {;}]]
+            if {!$passed} { incr bypass_terminals }
+            if {$passed && ![dict exists $terminals $key]} {
+                dict set terminals $key 1
+                lappend root_ids $node
+                lappend root_keys $key
+                if {[llength $clocks]} {
+                    foreach clock $clocks {
+                        lappend names $clock
+                        row roots [list $owner $route [lindex $key 1] $kind $clock]
+                    }
+                } else {
+                    incr unmapped
+                    row roots [list $owner $route [lindex $key 1] $kind ""]
+                }
+            }
+            continue
+        }
+        foreach item $edges {
+            lassign $item edge_kind edge
+            set src [get_edge_info -src $edge]
+            set dst [get_edge_info -dst $edge]
+            if {[node_key $dst] ne $key} { error "Incoming clock-walk edge has wrong destination: $edge" }
+            set src_key [node_key $src]
+            set next_passed [expr {$passed || ($through ne "" && $src_key eq $through_key)}]
+            set next_state [list $src_key $next_passed]
+            dict lappend graph $state $next_state
+            lappend queue [list $src $next_passed]
+            row walk-edges [concat [list $owner $route $passed $edge_kind $edge] \
+                [edge_endpoint $src] [edge_endpoint $dst]]
+            incr traversed_edges
+            if {$traversed_edges > 8192} { error "Clock walk edge limit exceeded for $owner/$route" }
         }
     }
+    # A visited set bounds traversal; it does not prove that the graph is
+    # acyclic. Check every visited state, including paths not through the mux.
+    set indegrees {}
+    dict for {state children} $graph { dict set indegrees $state 0 }
+    dict for {state children} $graph {
+        foreach child $children {
+            if {![dict exists $graph $child]} { error "Incomplete clock-walk graph for $owner/$route" }
+            dict incr indegrees $child
+        }
+    }
+    set ready {}
+    dict for {state degree} $indegrees { if {$degree == 0} { lappend ready $state } }
+    for {set at 0} {$at < [llength $ready]} {incr at} {
+        foreach child [dict get $graph [lindex $ready $at]] {
+            dict incr indegrees $child -1
+            if {[dict get $indegrees $child] == 0} { lappend ready $child }
+        }
+    }
+    if {[llength $ready] != [dict size $graph]} { error "Cycle in clock-walk graph for $owner/$route" }
+    row walk-totals [list $owner $route $start $through [dict size $seen] $traversed_edges \
+        [llength $root_keys] $unmapped $through_seen $bypass_terminals]
     return [dict create names [lsort -unique $names] ids [lsort -unique $root_ids] \
-        unmapped $unmapped]
+        keys [lsort -unique $root_keys] unmapped $unmapped through_seen $through_seen \
+        bypass_terminals $bypass_terminals]
 }
 
 # The two non-stopping traversals are exported separately. Starting at a cell input pin is
 # different from starting at a register: there is no final register clock edge
 # to traverse. Do not silently substitute one mode for the other.
 proc ::classic_platform_clocks::hps_pin_roots {pin name collection mode} {
-    variable target_clocks
     if {$mode eq "clock"} {
         set roots [get_fanins -clock $collection]
     } elseif {$mode eq "all"} {
         set roots [get_fanins $collection]
+    } elseif {$mode eq "no_logic"} {
+        set roots [get_fanins -clock -no_logic $collection]
     } else { error "Unknown HPS pin traversal: $mode" }
     set root_ids {}
     set clock_names {}
@@ -271,8 +412,9 @@ proc ::classic_platform_clocks::hps_pin_roots {pin name collection mode} {
         lappend root_ids $root
         set root_name [get_node_info -name $root]
         set root_type [get_node_info -type $root]
-        if {[dict exists $target_clocks $root]} {
-            foreach clock [dict get $target_clocks $root] {
+        set clocks [target_names $root]
+        if {[llength $clocks]} {
+            foreach clock $clocks {
                 lappend clock_names $clock
                 row hps-clock-roots [list $pin $name $mode $root $root_name $root_type $clock]
             }
@@ -315,11 +457,16 @@ proc ::classic_platform_clocks::hps_clock_pins {cells} {
         if {[get_pin_info -parent_cell $pin] ne $cell || !$input || $output} {
             unproved $name "F2SDRAM pin host/direction differs from the expected input"
         }
-        set collection [singleton pin $pin $name]
+        set collection [singleton_pin $pin $name]
         set clock_result [hps_pin_roots $pin $name $collection clock]
         set all_result [hps_pin_roots $pin $name $collection all]
+        set no_logic_result [hps_pin_roots $pin $name $collection no_logic]
         row hps-clock-pins [concat [list $cell [dict get $data name] [dict get $data type] \
             $pin $name $suffix $input $output $clock_pin] $clock_result $all_result]
+        row hps-no-logic [concat [list $pin $name] $no_logic_result]
+        set walked [clock_roots $name hps_pin $pin]
+        row hps-clock-walks [list $pin $name [llength [dict get $walked keys]] \
+            [llength [dict get $walked names]] [dict get $walked unmapped]]
         # Preserve unexpected/empty roots for review. In particular, do not
         # infer an expected root from the HDL name, or accept a port here.
     }
@@ -441,6 +588,7 @@ proc ::classic_platform_clocks::video_mux_for {name} {
 
 proc ::classic_platform_clocks::collect {directory} {
     variable target_clocks
+    variable target_keys
     variable failures
     open_report $directory totals {check raw_count}
     open_report $directory cells {cell_name wysiwyg_type location buried_registers}
@@ -452,12 +600,19 @@ proc ::classic_platform_clocks::collect {directory} {
     open_report $directory muxes {mux_name wysiwyg_type output_pin fanout_registers}
     open_report $directory routes {node_name mux_name fanout_member direct_clock_count via_clock_count unmapped_roots root_sets_equal}
     open_report $directory unresolved {node_name reason}
+    open_report $directory identities {node_id node_type node_name cell_id cell_name wysiwyg_type}
+    open_report $directory walk-edges {owner route through_passed edge_kind edge_id source_id source_name source_type source_cell_id source_cell_name source_wysiwyg_type source_pin_suffix destination_id destination_name destination_type destination_cell_id destination_cell_name destination_wysiwyg_type destination_pin_suffix}
+    open_report $directory walk-terminals {owner route node_id node_name node_type through_passed reason clock_names}
+    open_report $directory walk-totals {owner route start_id through_id visited_states traversed_edges returned_terminals unmapped_terminals through_seen bypass_terminals}
     open_report $directory hps-clock-pins {cell_id cell_name wysiwyg_type pin_id pin_name suffix is_input is_output is_clock_pin clock_root_count clock_clock_count clock_unmapped_roots all_root_count all_clock_count all_unmapped_roots} platform
     open_report $directory hps-clock-roots {pin_id pin_name query_mode root_id root_name root_type clock_name} platform
+    open_report $directory hps-no-logic {pin_id pin_name root_count clock_count unmapped_roots} platform
+    open_report $directory hps-clock-walks {pin_id pin_name root_count clock_count unmapped_roots} platform
     open_report $directory hps-no-clock-counts {node_id node_name cell_id cell_name wysiwyg_type known_hps_extra clock_edges synch_edges asynch_edges fanout_edges isolated} platform
     open_report $directory hps-no-clock-edges {node_id node_name edge_kind edge_id source_id source_name source_type source_cell_id source_cell_name source_wysiwyg_type source_pin_suffix destination_id destination_name destination_type destination_cell_id destination_cell_name destination_wysiwyg_type destination_pin_suffix} platform
     open_report $directory hps-no-clock-volume {metric value} platform
     export_fanin_help $directory
+    export_node_help $directory
     export_loaded_constraints $directory
     set issues [parse_checks [file join $directory clock-checks.rpt]]
 
@@ -469,6 +624,7 @@ proc ::classic_platform_clocks::collect {directory} {
         set clock_name [get_clock_info -name $clock]
         foreach_in_collection target [get_clock_info -targets $clock] {
             dict lappend target_clocks $target $clock_name
+            dict lappend target_keys [node_key $target] $clock_name
             row targets [list $clock_name [get_node_info -name $target] [get_node_info -type $target] $target]
         }
     }
@@ -517,12 +673,12 @@ proc ::classic_platform_clocks::collect {directory} {
         }
         set out [lindex $outputs 0]
         set out_name [get_pin_info -name $out]
-        set out_collection [singleton pin $out $out_name]
+        set out_collection [singleton_pin $out $out_name]
         set fanout_regs {}
         foreach_in_collection node [get_fanouts $out_collection] {
-            if {[get_node_info -type $node] eq "reg"} { dict set fanout_regs $node 1 }
+            if {[get_node_info -type $node] eq "reg"} { dict set fanout_regs [node_key $node] 1 }
         }
-        dict set mux_data $mux [dict create output $out_name fanout $fanout_regs]
+        dict set mux_data $mux [dict create output $out_name output_id $out fanout $fanout_regs]
         row muxes [list [dict get $data name] [dict get $data type] $out_name [dict size $fanout_regs]]
     }
 
@@ -566,15 +722,15 @@ proc ::classic_platform_clocks::collect {directory} {
                 if {$mux eq "" || ![dict exists $mux_data $mux]} {
                     unproved $node_name "Multiple-clock issue is not a recognised endpoint of a proved mux cell"
                 } else {
-                    set reg_collection [singleton reg $node $node_name]
-                    set direct [clock_roots $node_name direct $reg_collection]
-                    set via [clock_roots $node_name $mux $reg_collection [dict get $mux_data $mux output]]
-                    set member [dict exists [dict get $mux_data $mux fanout] $node]
-                    set same [expr {[dict get $direct ids] eq [dict get $via ids]}]
+                    set direct [clock_roots $node_name direct $node]
+                    set via [clock_roots $node_name $mux $node [dict get $mux_data $mux output_id]]
+                    set member [dict exists [dict get $mux_data $mux fanout] [node_key $node]]
+                    set same [expr {[dict get $direct keys] eq [dict get $via keys]}]
                     set unmapped [expr {[dict get $direct unmapped] + [dict get $via unmapped]}]
                     row routes [list $node_name $mux $member [llength [dict get $direct names]] \
                         [llength [dict get $via names]] $unmapped $same]
                     if {$node_type eq "reg" && $member && $same && $unmapped == 0 && \
+                        [dict get $via through_seen] && [dict get $via bypass_terminals] == 0 && \
                         [dict get $direct names] eq $expected_clocks && [dict get $via names] eq $expected_clocks} {
                         set role video_mux_two_clock_roots
                     } else {
@@ -599,6 +755,9 @@ proc classic_platform_clock_inventory {report_dir} {
     set ::classic_platform_clocks::streams {}
     set ::classic_platform_clocks::cell_cache {}
     set ::classic_platform_clocks::target_clocks {}
+    set ::classic_platform_clocks::target_keys {}
+    set ::classic_platform_clocks::identity_cache {}
+    set ::classic_platform_clocks::identity_ids {}
     set ::classic_platform_clocks::failures {}
     set ::classic_platform_clocks::endpoint_cache {}
     set ::classic_platform_clocks::hps_edge_nodes {}
@@ -618,7 +777,9 @@ proc classic_platform_clock_inventory {report_dir} {
     puts $channel "clock_groups_source\tplatform-clock-loaded-expanded.sdc"
     puts $channel "clock_transfers\tsetup,hold,recovery,removal"
     puts $channel "hps_boundary_evidence\tcollected_not_classified"
-    puts $channel "fanin_traversal\tterminal_fanins_without_clock_stop"
+    puts $channel "fanin_traversal\tmeasured_node_edges_stopped_at_clock_targets"
+    puts $channel "fanin_secondary_diagnostics\tterminal_fanins_with_and_without_no_logic"
+    puts $channel "node_identity\texact_api_type_and_name_with_matching_cell_and_edges"
     puts $channel "hps_edge_detail_limit\t$::classic_platform_clocks::hps_detail_limit"
     puts $channel "unresolved\t0"
     close $channel

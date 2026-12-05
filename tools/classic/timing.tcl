@@ -16,6 +16,162 @@ proc save_clock_evidence {report_dir prefix} {
     }
 }
 
+# Read-only SDRAM output audit, called after timing has been updated. The SDC
+# lookup alone cannot prove which propagated clock reaches each register.
+# get_path_info -to_clock supplies that evidence; the independent clock checks
+# must also reject any additional clock on these non-video endpoints.
+proc classic_sdram_output_evidence {report_dir} {
+    set completion [file join $report_dir sdram-output-complete.tsv]
+    file delete -force $completion
+    set legacy_sha 085808550eb33cb19aa15600443a478659399f49f795340b549cffb9b3143190
+    set digest [lindex [exec sha256sum -- AmigaClassic.sdc] 0]
+    if {![regexp {^[0-9a-f]{64}$} $digest]} { error "Invalid SDRAM SDC SHA256" }
+    if {[info exists ::classic_sdram_timing_contract]} {
+        if {$::classic_sdram_timing_contract ne {version 1 setup_end 2 hold_end 1}} {
+            error "Unknown SDRAM timing contract"
+        }
+        set mode row_output_multicycle_v1
+        set expected_setup 2
+        set expected_hold 1
+    } elseif {$digest eq $legacy_sha} {
+        set mode legacy_single_cycle
+        set expected_setup 1
+        set expected_hold 0
+    } else {
+        error "SDRAM timing contract missing from an unknown SDC"
+    }
+
+    set slow_name {emu|pll|pll_inst|altera_pll_i|cyclonev_pll|counter[1].output_counter|divclk}
+    set fast_name {emu|pll|pll_inst|altera_pll_i|cyclonev_pll|counter[0].output_counter|divclk}
+    set slow_clocks [get_clocks $slow_name]
+    set fast_clocks [get_clocks $fast_name]
+    set clock_ids {}
+    foreach role {slow fast} {
+        set count 0
+        foreach_in_collection clock [set ${role}_clocks] {
+            if {[get_clock_info -name $clock] ne [set ${role}_name]} {
+                error "Unexpected SDRAM $role clock object"
+            }
+            dict set clock_ids $role $clock
+            incr count
+        }
+        if {$count != 1} { error "SDRAM audit needs one $role clock" }
+    }
+    set outputs [get_registers -nowarn {*|sd_addr[*] *|sd_ba[*]}]
+    set endpoints {}
+    set address_bits {}
+    set bank_bits {}
+    foreach_in_collection node $outputs {
+        set parts {}
+        foreach part [split [get_register_info -name $node] |] {
+            if {[regexp {^[^:]+:([^:]+)$} $part -> instance]} { set part $instance }
+            lappend parts $part
+        }
+        set name [join $parts |]
+        if {![regexp {^emu\|ram1\|sd_(addr|ba)\[([0-9]+)\]$} $name -> bus bit] ||
+            [dict exists $endpoints $node]} {
+            error "Unexpected or duplicate SDRAM endpoint $name"
+        }
+        if {$bus eq "addr"} {
+            if {$bit > 12 || [lsearch -exact $address_bits $bit] >= 0} {
+                error "Invalid SDRAM address bit $name"
+            }
+            lappend address_bits $bit
+        } else {
+            if {$bit > 1 || [lsearch -exact $bank_bits $bit] >= 0} {
+                error "Invalid SDRAM bank bit $name"
+            }
+            lappend bank_bits $bit
+        }
+        dict set endpoints $node $name
+    }
+    if {[lsort -integer $address_bits] ne {0 1 2 3 4 5 6 7 8 9 10 11 12}} {
+        error "SDRAM audit lacks the thirteen address output bits"
+    }
+    set limit [dict size $endpoints]
+    set paths_file [open [file join $report_dir sdram-output-paths.tsv] w]
+    puts $paths_file "query\tcheck\tendpoint_id\tendpoint_name\tsource_clock_id\tsource_clock_name\tdestination_clock_id\tdestination_clock_name\tsource_inverted\tdestination_inverted\tsetup_start\tsetup_end\thold_start\thold_end\tclock_relationship\tlaunch_time\tlatch_time\tslack_ns"
+    set missing_file [open [file join $report_dir sdram-output-absent.tsv] w]
+    puts $missing_file "query\tcheck\tendpoint_id\tendpoint_name\treason"
+    set observations {}
+    set failed [catch {
+        foreach query {all slow} {
+            foreach check {setup hold} {
+                if {$query eq "all"} {
+                    set paths [get_timing_paths -$check -to $outputs -npaths $limit -nworst 1]
+                } else {
+                    set paths [get_timing_paths -$check -from_clock $slow_clocks -to $outputs -npaths $limit -nworst 1]
+                }
+                set seen {}
+                foreach_in_collection path $paths {
+                    set node [get_path_info -to $path]
+                    if {![dict exists $endpoints $node] || [dict exists $seen $node]} {
+                        error "Unexpected or repeated SDRAM path endpoint $node"
+                    }
+                    dict set seen $node 1
+                    set from [get_path_info -from_clock $path]
+                    set to [get_path_info -to_clock $path]
+                    set from_name ""
+                    set to_name ""
+                    if {$from ne ""} { set from_name [get_clock_info -name $from] }
+                    if {$to ne ""} { set to_name [get_clock_info -name $to] }
+                    set from_inverted [get_path_info -from_clock_is_inverted $path]
+                    set to_inverted [get_path_info -to_clock_is_inverted $path]
+                    set ss [get_path_info -setup_start_multicycle $path]
+                    set se [get_path_info -setup_end_multicycle $path]
+                    set hs [get_path_info -hold_start_multicycle $path]
+                    set he [get_path_info -hold_end_multicycle $path]
+                    set fields [list $query $check $node [dict get $endpoints $node] \
+                        $from $from_name $to $to_name $from_inverted $to_inverted $ss $se $hs $he \
+                        [get_path_info -clock_relationship $path] [get_path_info -launch_time $path] \
+                        [get_path_info -latch_time $path] [get_path_info -slack $path]]
+                    foreach field $fields {
+                        if {[regexp {[\t\r\n]} $field]} { error "Invalid SDRAM TSV field" }
+                    }
+                    puts $paths_file [join $fields "\t"]
+                    if {$to ne [dict get $clock_ids fast] || $to_inverted != 0} {
+                        error "SDRAM output is not driven by the positive fast clock"
+                    }
+                    if {$query eq "slow" && ($from ne [dict get $clock_ids slow] ||
+                        $from_inverted != 0 || $ss != 1 || $hs != 0 ||
+                        $se != $expected_setup || $he != $expected_hold)} {
+                        error "SDRAM slow-path multicycle readback disagrees with $mode"
+                    }
+                }
+                dict for {node name} $endpoints {
+                    if {![dict exists $seen $node]} {
+                        puts $missing_file [join [list $query $check $node $name no_timed_path_in_query] "\t"]
+                    }
+                }
+                dict set observations $query $check [lsort [dict keys $seen]]
+                if {$query eq "all" && [dict size $seen] != $limit} {
+                    error "Not every SDRAM output has a timed $check path"
+                }
+                if {$query eq "slow" && [dict size $seen] == 0} {
+                    error "No real clk_sys-to-SDRAM $check paths were read back"
+                }
+            }
+        }
+        if {[dict get $observations slow setup] ne [dict get $observations slow hold]} {
+            error "SDRAM slow-path setup and hold endpoint coverage differs"
+        }
+    } message]
+    close $paths_file
+    close $missing_file
+    if {$failed} { error $message }
+    set channel [open $completion w]
+    puts $channel "schema\t1"
+    puts $channel "status\tcomplete"
+    puts $channel "mode\t$mode"
+    puts $channel "sdc_sha256\t$digest"
+    puts $channel "endpoints\t$limit"
+    puts $channel "slow_endpoints\t[llength [dict get $observations slow setup]]"
+    puts $channel "expected_setup_end\t$expected_setup"
+    puts $channel "expected_hold_end\t$expected_hold"
+    puts $channel "scope\tstatic_pal_internal_output_register_paths"
+    close $channel
+}
+
 if {[llength $quartus(args)] != 2} {
     error "Usage: timing.tcl project report-directory"
 }
@@ -25,6 +181,7 @@ file mkdir $report_dir
 file delete -force [file join $report_dir complete.tsv]
 project_open $project -revision $project
 create_timing_netlist
+unset -nocomplain ::classic_sdram_timing_contract
 read_sdc
 update_timing_netlist
 save_clock_evidence $report_dir initial
@@ -85,11 +242,26 @@ foreach_in_collection op [get_available_operating_conditions] {
 close $slack_file
 close $corner_file
 
+# Preserve all corner reports even if a targeted evidence query fails.
+set evidence_errors {}
+if {[catch {classic_sdram_output_evidence $report_dir} message]} {
+    lappend evidence_errors "SDRAM output evidence: $message"
+    puts "CLASSIC_EVIDENCE_ERROR SDRAM output evidence: $message"
+}
+
 # Collect physical-cell and clock-route evidence after saving all corner
 # results. Unknown objects or API differences fail closed, while preserving
-# the slack reports needed to diagnose an independent timing failure.
-source tools/classic/platform_clock_inventory.tcl
-classic_platform_clock_inventory $report_dir
+# the slack reports and independent evidence needed to diagnose each failure.
+if {[catch {
+    source tools/classic/platform_clock_inventory.tcl
+    classic_platform_clock_inventory $report_dir
+} message]} {
+    lappend evidence_errors "Platform clock evidence: $message"
+    puts "CLASSIC_EVIDENCE_ERROR Platform clock evidence: $message"
+}
+if {[llength $evidence_errors]} {
+    error [join $evidence_errors "\n"]
+}
 
 # An absent/truncated completion record always rejects packaging, including a
 # tool error after some otherwise-positive corner reports were written.
