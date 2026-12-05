@@ -18,7 +18,8 @@ The commands below were run locally against the new Classic source, using
 | `tests/classic/quadrature.sh` | PASS | 384 native mouse transitions with asynchronous offsets, both axes/directions and both swap states through real userio/JOY0DAT |
 | `tests/classic/nuked_test.sh` | PASS | Real isolated Nuked CPU: reset fetch, byte/word writes, readback, TAS, DTACK waits/stability, RESET, STOP/IRQ2/RTE; 53 reads and 11 writes |
 | `tests/classic/nuked_bridge_test.sh` | PASS | Real Nuked, Amiga clocks and 68000 bridge; correct read-data phase, byte/word/TAS, DMA/peripheral waits, RESET and IRQ/RTE; old phase fails as a negative control |
-| `tests/classic/jotego_characterization.sh` | PASS, unresolved integration demonstrated | Nominal legitimate waits and twelve recovered artificial phases; also reproduces ten inverted Phi1/Phi2 slots after a boundary with eleven phases still owed |
+| `tests/classic/jotego_characterization.sh` | PASS, direct-connection counterexample demonstrated | Nominal legitimate waits and twelve recovered artificial phases; also reproduces ten inverted Phi1/Phi2 slots after a boundary with eleven phases still owed |
+| `tests/classic/jotego_phase_test.sh` | PASS, ten cases | Real FX68K/JTFRAME/Amiga bridge; chip phases, DMA/CIA waits, byte/word/TAS, FastRAM fetch, RESET/IRQ/RTE, four boundary phases and long-stall fallback |
 | `tests/controllers/run.sh` | PASS | Existing controller regression suites from the base project |
 | `tests/classic/lint.sh fx68k` | PASS with warnings | Full Classic FX68K HDL elaboration under Verilator compatibility models |
 | `tests/classic/lint.sh nuked` | PASS with warnings | Full Classic Nuked HDL elaboration under Verilator compatibility models |
@@ -27,6 +28,9 @@ The commands below were run locally against the new Classic source, using
 | FX68K A500 Plus system profile | PASS | 2 MiB Chip non-aliasing; 8 MiB Fast Autoconfig and actual DDR accesses; native IDE/Gayle absent despite mounted HDF metadata |
 | FX68K A600 system profile with reboot | PASS twice | Same memory checks; Gayle and ATA IDENTIFY/status/software reset; public RESET followed by a second complete diagnostic without reupload |
 | Nuked A600 system profile with reboot | PASS twice | Same A600 diagnostic and retained-ROM reboot through the independent CPU implementation |
+| JTFRAME A500 and A500 Plus system profiles | PASS | Integrated generic boot; Plus adds DDR/cache, TAS on both byte lanes and execution of a function written to FastRAM |
+| JTFRAME A500 Plus with long DDR stalls | PASS | 24000-clock read latency and write backpressure; watchdog fallback on both reads and writes, with no premature DTACK or phase-counter overflow |
+| JTFRAME A600 system profile with reboot | PASS twice | Full memory/IDE diagnostic repeated without ROM upload; chip phase checks qualified for the resetting reference |
 | `tools/classic/test_build_tools.py` | PASS | Nine synthetic timing-acceptance regressions, including negative slack, missing clocks/corners, incomplete data and non-finite values; no actual synthesis |
 | Quartus analysis and synthesis | First attempts failed; fixes prepared | Quartus 17.0.2 Build 602 reached RTL parsing after correcting Python 3.5 staging; explicit generate blocks address the next errors |
 | Quartus fitter and static timing | NOT REACHED | No resource or slack result yet; no RBF accepted |
@@ -98,6 +102,38 @@ elaboration and the ADF change passed the codec, bridge and real-Paula suites.
 CI now runs all three profiles for each integrated CPU, reusing one compiled
 simulator, and adds the retained-ROM reboot to A600.
 
+## JTFRAME integration follow-up
+
+The upstream direct-connection counterexample remains reproducible. The new
+Classic boundary adapter stops recovery as AS rises, discards debt and waits
+for the next expected nominal phase. Only the dedicated FastRAM backend uses
+recovery; chip/peripheral cycles retain nominal phases and bridge DTACK.
+After 1024 system clocks in one FastRAM cycle, a watchdog resumes nominal
+wait states with acknowledgement from the actual backend. The vendor CPU,
+microcode and JTFRAME files remain unchanged.
+
+Ten directed real-CPU/bridge scenarios passed, including artificial latencies
+across four phase offsets and two cases with 5000-clock TAS half-cycles. The
+integrated Plus diagnostic also passed with 24000 DDR clocks of read latency
+and write backpressure: ten read cycles and five write cycles used fallback,
+with a maximum recovery debt of 510. It verified TAS, cache eviction/reread
+and a guest-written FastRAM function. The ordinary-DDR run used no fallback.
+
+The A600 diagnostic passed cold boot and public RESET without reupload at
+581.999 and 662.184 ms. Each execution observed twelve DDR reads and twenty-two
+write beats, plus IDE/Gayle access. During external RESET, the inherited
+`amiga_clk` reference resets before the delayed CPU reset. The passive monitor
+therefore suspends only equality to that reference during `reset || reset_d`;
+alternation, spacing and DTACK checks remain active. One reference transition
+was observed and the second complete boot passed. No adapter RTL change was
+needed for that qualification.
+
+The richer TAS/FastRAM-code ROM was added after the recorded FX68K/Nuked
+seven-read/fifteen-write runs above; those counts describe their exact earlier
+diagnostic, not the extended JTFRAME ROM. The test source and configuration
+manifests retain this distinction. See the
+[adapter evidence and limits](rtl/classic/jotego/experimental/README.md).
+
 ## First Quartus attempts
 
 The branch is published. The
@@ -129,10 +165,11 @@ cover their listed cases. These checks do not establish complete model or
 software compatibility. Fast RAM still requires extensive software and DDR
 stress testing on hardware.
 
-The Jotego characterization's success means its observations are repeatable.
-The phase-boundary counterexample remains a reason **not** to enable the
-variant. xM68K integration remains externally blocked on public source and
-applicable licensing; it has no local implementation or passing test.
+The Jotego direct-connection counterexample explains why the explicit Classic
+adapter is required. Its passing digital tests establish the listed contract,
+not a performance improvement, FPGA timing or software compatibility result.
+xM68K integration remains externally blocked on public source and applicable
+licensing; it has no local implementation or passing test.
 
 Before a release, run the supplied Quartus flow, inspect resource use and
 constrained paths, and resolve all timing failures. The static PLL's nominal

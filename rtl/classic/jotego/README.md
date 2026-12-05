@@ -1,11 +1,14 @@
-# JTFRAME timing experiment
+# JTFRAME timing variant
 
-**Status: characterized in simulation; not connected to an Amiga Classic build.**
+**Status: experimental Classic integration passed digital simulation, including
+real DDR/cache controllers and A600 external-reset reboot. Quartus timing
+and physical hardware validation remain pending.**
 
 JTFRAME's default `jtframe_m68k` instantiates FX68K. This directory supplies
-the proposed Jotego timing variant, not another independently implemented
-68000. It is intentionally absent from the Classic Quartus source list until
-the CPU-to-chipset phase relationship is validated.
+the Jotego timing variant of the same CPU implementation. The guarded
+`jtframe` target adds an explicit Classic phase-boundary adapter; it is not
+a second independent 68000 implementation. The menu identifies it as
+`JTFRAME / FX68K (experimental)`.
 
 ## Source and licence
 
@@ -24,8 +27,8 @@ The original repository paths and Git blob IDs are:
 The DTACK module's last change at this pin is
 [`a179f91ead02645713a39f3fbdf4856351538494`](https://github.com/jotego/jtcores/commit/a179f91ead02645713a39f3fbdf4856351538494).
 The frequency counter and BCD counter are its two support modules.
-No additional FX68K copy is included here; a future integration should use
-the same pinned FX68K as the Classic reference build.
+No additional FX68K copy is included here; the integration uses the same
+pinned FX68K as the Classic reference build.
 
 ## The useful difference
 
@@ -37,14 +40,14 @@ When memory becomes ready, it can replay those phases. With `bus_legit`,
 or repay that debt. Its `waitn` input describes additional whole CPU clocks
 required by the emulated board.
 
-In Classic, CPU requests routed to the FastRAM DDR port are a possible
-artificial-latency boundary. The following **must not** be classified this
+In Classic, only CPU requests routed to the dedicated FastRAM DDR port
+use artificial-delay recovery through the phase-fence adapter. The following **must not** be classified this
 way: Agnus/DMA chip-bus contention, Blitter arbitration, CIA E-clock waits,
 ROM/chipset accesses through `minimig_m68k_bridge`, or modelled expansion
 board wait states. The existing bridge's `chip_dtack` therefore remains the
 authority for every access through that bridge.
 
-## Why the generator is not wired in yet
+## Why a direct connection is insufficient
 
 The existing Minimig CPU enables are phase-related to `c1`, `clk7_en` and
 `clk7n_en`. The bridge latches bus controls and schedules acknowledgement
@@ -69,14 +72,27 @@ arcade uses. It demonstrates that a direct connection is insufficient to
 claim phase-exact Amiga behaviour. The harness models bus transitions; it
 does not boot an Amiga or replace a full FX68K/chipset simulation.
 
-Before enabling an RBF target, the adapter needs an explicit policy for
-initial phase synchronization, debt/recovery at FastRAM-to-chip-bus
-boundaries, and preserving fixed chipset phase on the next transfer.
-Address decode must be available before the CPU asserts AS; decoding only
-`ramsel` after AS is too late to guarantee the phase of that transition.
-A safe option may discard unrepayable debt at a boundary and realign during
-an idle bus interval, accepting the resulting delay. That is a design
-candidate, not an implemented or validated behaviour.
+## Implemented phase-boundary policy
+
+`experimental/classic_jtframe_phase_fence.sv` fences **every** completed
+FastRAM AS cycle. It stops recovered phases as soon as AS rises, discards
+remaining phase debt and waits for the next expected nominal half-cycle.
+The next bus transfer therefore starts on the fixed chipset phase. This
+avoids having to predict the next address before AS; `fast_select` must
+remain stable throughout each active AS cycle, including a TAS strobe gap.
+
+Only FastRAM uses the JTFRAME generator. Chip RAM, ROM, CIA and custom
+registers keep the original phases and bridge DTACK. A 1024-system-clock
+watchdog prevents the finite vendor recovery counter from overflowing.
+On expiry it discards debt and resumes nominal phases in the same active
+CPU cycle, waiting for the real DDR/cache acknowledgement. It never resets
+the CPU to escape a stall. Neither vendor RTL nor FX68K is modified.
+
+The adapter deliberately gives up some recovery at boundaries and may add
+entry/alignment delays. No performance gain or cycle-identical software
+timing is claimed. See [the adapter documentation](experimental/README.md)
+for the contract, ten directed phase tests, integrated DDR/TAS/FastRAM-code
+proofs and reset qualification.
 
 ## Reproduce the characterization
 
@@ -98,6 +114,9 @@ OBSERVED_UNRESOLVED: 10 nominal slots have inverted Phi1/Phi2 after a transfer w
 PASS: characterization completed; Amiga integration remains gated on phase alignment
 ```
 
-A passing characterization is **not** approval to enable this variant.
-No Amiga compatibility, synthesis, timing-closure, or hardware results are
-claimed for the JTFRAME path.
+The final characterization messages describe the **direct upstream-generator
+connection** tested by that historical fixture. Its counterexample remains
+reproducible; the separate adapter and full-system suites test the solution.
+The characterization alone does not establish integration. No Kickstart/
+AmigaOS compatibility, synthesis, timing-closure or physical hardware result
+is claimed by these simulation tests.

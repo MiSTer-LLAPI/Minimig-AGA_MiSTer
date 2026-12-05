@@ -21,17 +21,17 @@ on:
         type: boolean
         default: false
       cpu:
-        description: 'Quartus target; simulations always cover all integrated CPUs'
+        description: 'CPU target for system verification and optional Quartus build'
         required: true
         type: choice
         default: all
-        options: [all, fx68k, nuked]
+        options: [all, fx68k, nuked, jtframe]
 
 permissions:
   contents: read
 
 concurrency:
-  group: amiga-classic-${{ github.ref }}
+  group: amiga-classic-${{ github.ref }}-${{ inputs.cpu || 'all' }}
   cancel-in-progress: false
 
 defaults:
@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu: [fx68k, nuked]
+        cpu: ${{ fromJSON(inputs.cpu == 'fx68k' && '["fx68k"]' || inputs.cpu == 'nuked' && '["nuked"]' || inputs.cpu == 'jtframe' && '["jtframe"]' || '["fx68k","nuked","jtframe"]') }}
     steps:
       - name: Install full-system simulation dependencies
         run: |
@@ -99,6 +99,13 @@ jobs:
           mkdir -p "$CLASSIC_LINT_DIR"
           verilator --version > "$CLASSIC_LINT_DIR/verilator-version.txt"
           bash tests/classic/lint.sh "$CPU" 2>&1 | tee "$CLASSIC_LINT_DIR/runner.log"
+      - name: Check JTFRAME phases, DMA waits and long-stall fallback
+        if: ${{ matrix.cpu == 'jtframe' }}
+        env:
+          JOTEGO_PHASE_BUILD: ${{ runner.temp }}/classic-jtframe/phase
+        run: |
+          mkdir -p "$JOTEGO_PHASE_BUILD"
+          bash tests/classic/jotego_phase_test.sh 2>&1 | tee "$JOTEGO_PHASE_BUILD/runner.log"
       - name: Run synthetic-ROM full-system boot
         env:
           CPU: ${{ matrix.cpu }}
@@ -133,6 +140,8 @@ jobs:
             ${{ runner.temp }}/classic-${{ matrix.cpu }}/lint/*-version.txt
             ${{ runner.temp }}/classic-${{ matrix.cpu }}/system/*.log
             ${{ runner.temp }}/classic-${{ matrix.cpu }}/system/*.sha256
+            ${{ runner.temp }}/classic-${{ matrix.cpu }}/system/build.config
+            ${{ runner.temp }}/classic-${{ matrix.cpu }}/phase/*.log
 
   quartus:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.quartus }}
@@ -145,7 +154,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        cpu: ${{ fromJSON(inputs.cpu == 'fx68k' && '["fx68k"]' || inputs.cpu == 'nuked' && '["nuked"]' || '["fx68k","nuked"]') }}
+        cpu: ${{ fromJSON(inputs.cpu == 'fx68k' && '["fx68k"]' || inputs.cpu == 'nuked' && '["nuked"]' || inputs.cpu == 'jtframe' && '["jtframe"]' || '["fx68k","nuked","jtframe"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -173,5 +182,5 @@ jobs:
           if-no-files-found: error
           path: output_files/classic-ci/
 
-# No release, commit, push or deployment job. JTFRAME/Jotego and xM68K are
-# intentionally absent from the matrix: they are not buildable CPU targets.
+# No release, commit, push or deployment job. xM68K remains absent because
+# its public CPU RTL is not available in this project.

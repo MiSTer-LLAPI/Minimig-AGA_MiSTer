@@ -1,9 +1,9 @@
 # Amiga Classic build and verification
 
-These commands build **FX68K** and the **experimental Nuked 68000** as separate
-RBFs. `jotego`, `jtframe` and `jt68k` stop with an explicit phase-integration
-block; `xm68k` stops because the required public RTL is absent. Neither blocked
-variant silently substitutes FX68K.
+These commands build **FX68K**, **experimental Nuked 68000** and the
+**experimental JTFRAME/FX68K timing variant** as separate RBFs. Use the canonical
+target name `jtframe` for the Jotego variant. `xm68k` stops because the required
+public RTL is absent; it never silently substitutes another CPU.
 
 ## Local commands
 
@@ -13,12 +13,16 @@ bash tests/classic/lint.sh fx68k
 bash tests/classic/system_test.sh fx68k /tmp/classic-system-fx68k
 bash tests/classic/lint.sh nuked
 bash tests/classic/system_test.sh nuked /tmp/classic-system-nuked
+bash tests/classic/lint.sh jtframe
+bash tests/classic/jotego_phase_test.sh
+SYSTEM_REBOOT=1 bash tests/classic/system_test.sh jtframe /tmp/classic-system-jtframe a600
 python3 tools/classic/test_build_tools.py
 
 # Requires Quartus Prime Standard 17.0 with Cyclone V support in PATH.
 # Each output directory must be new.
 bash tools/classic/build.sh fx68k /tmp/classic-rbf-fx68k
 bash tools/classic/build.sh nuked /tmp/classic-rbf-nuked
+bash tools/classic/build.sh jtframe /tmp/classic-rbf-jtframe
 ```
 
 The functional suites use Icarus Verilog and Python 3. Full-core elaboration and
@@ -62,7 +66,7 @@ external IO timing as unvalidated even when static timing passes. A build
 artifact is an experimental candidate for board testing, not hardware acceptance.
 
 Only after that gate succeeds does the output directory receive
-`AmigaClassic-fx68k.rbf` or `AmigaClassic-nuked.rbf`, its SHA-256, source manifest,
+`AmigaClassic-fx68k.rbf`, `AmigaClassic-nuked.rbf` or `AmigaClassic-jtframe.rbf`, its SHA-256, source manifest,
 Quartus version, build result and timing reports. Failed builds retain logs and
 reports without packaging an RBF. Reusing an output directory is rejected to
 avoid presenting an old success as a new build.
@@ -78,7 +82,7 @@ a fitted timing result. The local development environment has no Quartus.
 ## GitHub Actions
 
 `.github/workflows/amiga-classic.yml` runs functional suites and a separate
-FX68K/Nuked elaboration plus full-system simulation matrix. Each CPU runs A500,
+FX68K/Nuked/JTFRAME elaboration plus full-system simulation matrix. Each CPU runs A500,
 A500 Plus and A600 diagnostics using one compiled simulator; A600 also repeats
 the full diagnostic after external RESET without reuploading its ROM. The simulator jobs
 use Debian trixie, whose official Verilator package is in the 5.032 series,
@@ -86,7 +90,9 @@ and verify the installed version. Logs and source hashes are retained as
 artifacts.
 
 The expensive Quartus matrix runs only through **Run workflow → quartus=true**.
-Select `cpu=all` or a single target for a focused build. Compilation runs in
+Select `cpu=all` or a single CPU for focused system verification and compilation.
+Functional suites always run. The JTFRAME system job additionally runs its ten
+directed phase/fallback scenarios. Compilation runs in
 parallel with simulation so tool-specific failures are visible promptly.
 **The complete workflow must succeed before its candidate is treated as
 verified**; a green Quartus job alone does not establish passing simulations.

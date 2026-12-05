@@ -94,6 +94,20 @@ if profile!='a500':
     check_l(0x200000,0xa55acdef)
     move_b(0x3c,0x9fffff)
     check_l(0x9ffffc,0x2468ac3c)
+    # JTFRAME integration diagnostic: both TAS byte lanes, then force a
+    # cache eviction and reread the physical DDR value, not just cached data.
+    move_w(0x1234,0x201100)
+    w(0x4af9);absolute(0x201100)    # TAS (abs).l, UDS read/modify/write
+    check_w(0x201100,0x9234)
+    w(0x4af9);absolute(0x201101)    # TAS (abs).l, LDS read/modify/write
+    check_w(0x201100,0x92b4)
+    for address,value in ((0x201900,0x5aa5),(0x202100,0x3cc3)):
+        move_w(value,address);check_w(address,value)
+    check_w(0x201100,0x92b4)
+    # Fetch and execute a guest-written function in FastRAM, return to ROM.
+    move_l(0x70074e75,0x202000)     # MOVEQ #7,D0; RTS
+    w(0x4eb9);absolute(0x202000)    # JSR (abs).l
+    w(0x0c40,7);fail_if_ne()
     for address,value in zip(chip_addresses[:-1],chip_values[:-1]):check_l(address,value)
 
     move_w(3,0xf00004)

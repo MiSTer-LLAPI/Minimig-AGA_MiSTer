@@ -6,7 +6,7 @@
 // does (hps_io and hps_ext take it), and watches the CPU's chip bus writes
 // for the test programs' mailbox at $F00000.
 
-module classic_system_tb
+module classic_system_tb #(parameter int DDR_LAT=16, DDR_WRITE_GAP=0)
 (
 	input         clk_50,
 	input         reset,
@@ -176,7 +176,7 @@ sdram_model sdram
 	.we_n  (sd_we_n)
 );
 
-ddr3_model ddr3
+ddr3_model #(.LAT(DDR_LAT), .WRITE_GAP(DDR_WRITE_GAP)) ddr3
 (
 	.clk        (dd_clk),
 	.busy       (dd_busy),

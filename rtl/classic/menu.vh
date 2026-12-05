@@ -10,6 +10,8 @@ localparam CONF_STR = {
  "P1O[2:1],Model,A500,A500 Plus,A600;",
 `ifdef AMIGA_CLASSIC_NUKED
  "P1-,CPU: Nuked 68000 (experimental);",
+`elsif AMIGA_CLASSIC_JTFRAME
+ "P1-,CPU: JTFRAME / FX68K (experimental);",
 `else
  "P1-,CPU: FX68K 68000;",
 `endif

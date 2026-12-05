@@ -8,7 +8,8 @@
 
 module ddr3_model
 #(
-	parameter int LAT = 16
+	parameter int LAT = 16,
+	parameter int WRITE_GAP = 0
 )
 (
 	input             clk,
@@ -28,11 +29,12 @@ logic [63:0] mem [longint unsigned];
 reg        rd_busy = 1'b0;
 reg  [7:0] rd_left;
 reg [28:0] rd_addr;
-reg  [7:0] rd_wait;
+reg [31:0] rd_wait;
+reg [31:0] wr_wait = 0;
 reg  [7:0] wr_left = 8'd0;
 reg [28:0] wr_addr;
 
-assign busy = rd_busy;
+assign busy = rd_busy || wr_wait != 0;
 
 function automatic [63:0] rd64(input [28:0] w);
 	if (mem.exists(longint'(w))) rd64 = mem[longint'(w)];
@@ -41,6 +43,7 @@ endfunction
 
 always @(posedge clk) begin
 	dout_ready <= 1'b0;
+	if (wr_wait != 0) wr_wait <= wr_wait - 1'd1;
 
 	if (rd_busy) begin
 		if (rd_wait != 0) rd_wait <= rd_wait - 1'd1;
@@ -52,17 +55,18 @@ always @(posedge clk) begin
 			if (rd_left == 8'd1) rd_busy <= 1'b0;
 		end
 	end
-	else if (rd) begin
+	else if (rd && !busy) begin
 		rd_busy <= 1'b1;
 		rd_left <= burstcnt;
 		rd_addr <= addr;
-		rd_wait <= 8'(LAT);
+		rd_wait <= 32'(LAT);
 	end
 
-	if (we && !rd_busy) begin
+	if (we && !busy) begin
 		// a write beat: the first of a burst carries the address
 		logic [28:0] w;
 		logic [63:0] v;
+		wr_wait <= 32'(WRITE_GAP);
 		w = (wr_left != 0) ? wr_addr : addr;
 		v = rd64(w);
 		for (int i = 0; i < 8; i++) if (be[i]) v[i*8 +: 8] = din[i*8 +: 8];

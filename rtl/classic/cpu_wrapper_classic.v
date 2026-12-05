@@ -181,6 +181,22 @@ classic_nuked_adapter cpu_inst_o(
  .data_out(cpu_dout_o),.as_n(as_o),.uds_n(uds_o),.lds_n(lds_o),
  .rw(wr_o),.reset_out_n(reset_out_o),.fc(fc_o),.e_clk(),.halt_n()
 );
+`elsif AMIGA_CLASSIC_JTFRAME
+wire jt_phi1,jt_phi2,jt_dtack;
+classic_jtframe_phase_fence phase_fence(
+ .clk(clk),.rst(~reset),.nominal_phi1(ph1),.nominal_phi2(ph2),
+ .ASn(as_o),.DSn({uds_o,lds_o}),.RnW(wr_o),.fast_select(sel_z2ram),
+ .fast_busy(~ramready),.chip_dtack_n(chip_dtack),
+ .phi1(jt_phi1),.phi2(jt_phi2),.dtack_n(jt_dtack),
+ .realigning(),.artificial_active(),.fallback_active()
+);
+jtframe_m68k cpu_inst_o(
+ .clk(clk),.rst(~reset),.cpu_cen(jt_phi1),.cpu_cenb(jt_phi2),
+ .BERRn(1'b1),.VPAn(~&fc_o),.BGACKn(1'b1),.HALTn(1'b1),
+ .RESETn(reset_out_o),.eab(cpu_addr_o),.ASn(as_o),.LDSn(lds_o),.UDSn(uds_o),.eRWn(wr_o),
+ .DTACKn(jt_dtack),.iEdb(cpu_din),.oEdb(cpu_dout_o),
+ .BRn(1'b1),.BGn(),.IPLn(chip_ipl),.FC(fc_o)
+);
 `else
 fx68k cpu_inst_o
 (

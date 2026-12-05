@@ -12,8 +12,8 @@ import sys
 
 def stage(root, work, out, cpu):
     root, work, out = (Path(p).resolve() for p in (root, work, out))
-    if cpu not in ('fx68k', 'nuked'):
-        raise ValueError('Only fx68k and nuked have buildable Classic targets')
+    if cpu not in ('fx68k', 'nuked', 'jtframe'):
+        raise ValueError('Only fx68k, nuked and jtframe have buildable Classic targets')
     if work == root or root in work.parents or any(work.iterdir()):
         raise ValueError('Staging requires an empty directory outside the source tree')
 
@@ -66,5 +66,5 @@ def stage(root, work, out, cpu):
 
 if __name__ == '__main__':
     if len(sys.argv) != 5:
-        raise SystemExit('Usage: stage.py source-root empty-work-dir output-dir fx68k|nuked')
+        raise SystemExit('Usage: stage.py source-root empty-work-dir output-dir fx68k|nuked|jtframe')
     stage(*sys.argv[1:])

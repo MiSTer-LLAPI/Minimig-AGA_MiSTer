@@ -26,10 +26,11 @@ def collect(path,seen=None):
 if __name__=='__main__':
     import sys
     cpu=sys.argv[1] if len(sys.argv)>1 else 'fx68k'
-    assert cpu in ('fx68k','nuked')
+    assert cpu in ('fx68k','nuked','jtframe')
     sources=collect(ROOT/'classic.qip')
-    if cpu=='fx68k':sources=[p for p in sources if '/nuked/' not in str(p) and p.name!='nuked_adapter.sv']
+    if cpu!='nuked':sources=[p for p in sources if '/nuked/' not in str(p) and p.name!='nuked_adapter.sv']
     else:sources=[p for p in sources if '/fx68k/' not in str(p)]
+    if cpu!='jtframe':sources=[p for p in sources if '/jotego/' not in str(p)]
     sources += [ROOT/'sys'/p for p in ('hps_io.sv','video_mixer.sv','scandoubler.v','hq2x.sv','gamma_corr.sv','video_freak.sv','math.sv','iir_filter.v')]
     sources += [ROOT/'rtl/sim/system/sim_lib'/p for p in ('altsyncram.v','pll_sim.sv')]
     sources.append(ROOT/'tests/classic/sim_lib/dpram.sv')

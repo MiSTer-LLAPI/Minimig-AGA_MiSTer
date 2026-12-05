@@ -6,10 +6,10 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cpu=${1:-}
 case "$cpu" in
- fx68k|nuked) ;;
- jt68k|jtframe|jotego) echo 'BLOCKED: JTFRAME/Jotego phase integration is incomplete.' >&2; exit 2;;
+ fx68k|nuked|jtframe) ;;
+ jt68k|jotego) echo 'Use jtframe for the Jotego timing variant (FX68K with the Classic phase adapter).' >&2; exit 2;;
  xm68k|xM68K) echo 'BLOCKED: xM68K public RTL is not available in this project.' >&2; exit 2;;
- *) echo 'Usage: tools/classic/build.sh fx68k|nuked [new-output-directory]' >&2; exit 2;;
+ *) echo 'Usage: tools/classic/build.sh fx68k|nuked|jtframe [new-output-directory]' >&2; exit 2;;
 esac
 for cmd in quartus_sh quartus_sta python3 git; do
  command -v "$cmd" >/dev/null || { echo "Missing required build dependency: $cmd (build NOT run)" >&2; exit 127; }

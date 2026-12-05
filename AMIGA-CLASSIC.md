@@ -81,15 +81,18 @@ would be misleading and is not included.
 | Requested variant | Target | Current implementation |
 | --- | --- | --- |
 | Original Minimig 68000 | `fx68k` | Existing FX68K, retained as the comparison baseline |
-| Jotego timing variant | Not enabled | Pinned JTFRAME sources and characterization test; phase integration remains unresolved |
+| Jotego timing variant | `jtframe` | Same FX68K with a phase-boundary adapter and bounded FastRAM delay recovery; experimental integration |
 | Nuked 68000 | `nuked` | Independent CPU plus pin adapter; experimental integration |
 | atrac17 / Coin-Op xM68K | Not enabled | Awaiting public CPU RTL and its applicable licence |
 
 The Jotego wrapper uses **FX68K** in its default path. It is an alternative
 timing integration, not a second unrelated 68000 implementation. Its
 artificial-memory-delay compensation cannot consume real Agnus/DMA,
-Blitter or CIA waits. The test reproduces a phase-boundary counterexample
-when recovery ends with outstanding phase debt. See the
+Blitter or CIA waits. The Classic adapter discards remaining recovery debt
+at FastRAM bus boundaries and realigns to the nominal chipset phases. A
+watchdog resumes ordinary wait states during long backend stalls, before
+the vendor counter can overflow. Directed real-CPU/bridge tests and integrated
+DDR/cache and A600-reset tests passed; no speed gain is claimed. See the
 [JTFRAME notes](rtl/classic/jotego/README.md).
 
 Nuked's CPU and microcode are vendored unchanged; the adapter handles its
@@ -205,10 +208,13 @@ compiler. The recorded local run uses Icarus 12.0 and Verilator 5.032.
 bash tests/classic/run.sh
 bash tests/classic/lint.sh fx68k
 bash tests/classic/lint.sh nuked
+bash tests/classic/lint.sh jtframe
 bash tests/classic/system_test.sh fx68k /tmp/classic-system-fx68k
 bash tests/classic/system_test.sh nuked /tmp/classic-system-nuked
 bash tests/classic/system_test.sh fx68k /tmp/classic-system-plus a500plus
 SYSTEM_REBOOT=1 bash tests/classic/system_test.sh nuked /tmp/classic-system-a600 a600
+bash tests/classic/jotego_phase_test.sh
+SYSTEM_REBOOT=1 bash tests/classic/system_test.sh jtframe /tmp/classic-system-jtframe a600
 ```
 
 The functional runner includes complete 256/512 KiB ROM-transfer tests and

@@ -31,8 +31,8 @@ run controllers bash tests/classic/controllers.sh
 run quadrature bash tests/classic/quadrature.sh
 run nuked_adapter bash tests/classic/nuked_test.sh
 run nuked_bridge bash tests/classic/nuked_bridge_test.sh
-# This deliberately reproduces an unresolved phase-boundary case. A passing
-# characterization does not enable or validate a JTFRAME Amiga build.
+# Preserve the direct-connection counterexample; the separate adapter suite
+# must prove nominal chip phases and recovery boundaries with the real CPU.
 run jotego_characterization bash tests/classic/jotego_characterization.sh
 run existing_controller_regression bash tests/controllers/run.sh
 printf 'PASS all functional suites. Logs: %s\n' "$out"

@@ -3,11 +3,20 @@ set classic_cpu fx68k
 if {[info exists ::env(AMIGA_CLASSIC_CPU)]} { set classic_cpu $::env(AMIGA_CLASSIC_CPU) }
 if {$classic_cpu eq "fx68k"} {
  set_global_assignment -name QIP_FILE rtl/fx68k/fx68k.qip
+} elseif {$classic_cpu eq "jtframe"} {
+ set_global_assignment -name VERILOG_MACRO "AMIGA_CLASSIC_JTFRAME=1"
+ set_global_assignment -name VERILOG_MACRO "JTFRAME_MCLK=28375160"
+ set_global_assignment -name QIP_FILE rtl/fx68k/fx68k.qip
+ set_global_assignment -name VERILOG_FILE rtl/classic/jotego/jtframe_m68k.v
+ set_global_assignment -name VERILOG_FILE rtl/classic/jotego/jtframe_68kdtack_cen.v
+ set_global_assignment -name VERILOG_FILE rtl/classic/jotego/jtframe_freqinfo.v
+ set_global_assignment -name VERILOG_FILE rtl/classic/jotego/jtframe_bcd_cnt.v
+ set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/jotego/experimental/classic_jtframe_phase_fence.sv
 } elseif {$classic_cpu eq "nuked"} {
  set_global_assignment -name VERILOG_MACRO "AMIGA_CLASSIC_NUKED=1"
  set_global_assignment -name QIP_FILE rtl/classic/nuked/nuked.qip
 } else {
- error "Unsupported Classic CPU: $classic_cpu. JTFRAME awaits phase integration; xM68K awaits public RTL."
+ error "Unsupported Classic CPU: $classic_cpu. Supported: fx68k, jtframe, nuked; xM68K awaits public RTL."
 }
 set_global_assignment -name QIP_FILE rtl/ram.qip
 set_global_assignment -name QIP_FILE rtl/agnus.qip

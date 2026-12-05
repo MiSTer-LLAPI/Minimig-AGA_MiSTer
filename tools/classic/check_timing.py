@@ -47,7 +47,7 @@ def audit(directory):
             metadata = dict(csv.reader(stream, delimiter='\t'))
         if metadata.get('schema') != '1' or metadata.get('project') != 'AmigaClassic':
             raise ValueError('Missing/wrong audit schema or project')
-        if metadata.get('cpu') not in ('fx68k', 'nuked'):
+        if metadata.get('cpu') not in ('fx68k', 'nuked', 'jtframe'):
             raise ValueError('Unsupported or missing CPU audit target')
         if metadata.get('constraint_mode') != 'static_pal_pll':
             raise ValueError('Unknown constraint mode')

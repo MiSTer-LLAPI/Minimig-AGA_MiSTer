@@ -9,6 +9,9 @@ tests/classic/system_test.sh nuked /tmp/classic-system-nuked
 tests/classic/system_test.sh fx68k /tmp/classic-model-fx68k-plus a500plus
 tests/classic/system_test.sh fx68k /tmp/classic-model-fx68k-a600 a600
 SYSTEM_REBOOT=1 tests/classic/system_test.sh fx68k /tmp/classic-model-a600-reboot a600
+SYSTEM_REBOOT=1 tests/classic/system_test.sh jtframe /tmp/classic-jtframe-a600 a600
+CLASSIC_DDR_LAT=24000 CLASSIC_DDR_WRITE_GAP=24000 \
+  tests/classic/system_test.sh jtframe /tmp/classic-jtframe-stalled a500plus
 ```
 
 The optional third argument selects `a500`, `a500plus` or `a600`; the default
@@ -56,6 +59,7 @@ unchanged. Extended ROMs perform these additional checks:
 | Distinct contents in all four 512 KiB Chip RAM banks and the top word | Required | Required |
 | Zorro II Autoconfig size/type and assignment to `$200000` | 8 MiB Fast | 8 MiB Fast |
 | Fast RAM words/longwords, a 64-bit DDR boundary, both byte lanes and `$9FFFFF` | Required | Required |
+| TAS on both byte lanes, cache eviction/reread and JSR/RTS to a function written in FastRAM | Required | Required |
 | Chip RAM contents preserved after Fast RAM accesses | Required | Required |
 | Native Gayle/IDE register selection | Must remain absent | Must be present |
 | Gayle ID sequence and configuration register readback | Unmapped accesses only | Required |
@@ -81,6 +85,14 @@ Stage numbers printed by the CPU are: `1` Chip RAM, `2` Fast RAM, `3` model
 registers, `4` A600 IDENTIFY, and `5` A600 software reset. Any failed guest
 comparison writes `0xbad00001`; a stalled device polling loop reaches the
 simulator timeout. No unmapped read value is assumed.
+
+The JTFRAME variant also binds a passive phase monitor. Its directed and
+integrated timing checks, reset-reference qualification and long-stall
+fallback evidence are documented in
+[the adapter notes](../../rtl/classic/jotego/experimental/README.md).
+`CLASSIC_DDR_LAT` and `CLASSIC_DDR_WRITE_GAP` control only the memory-device
+simulation (defaults 16 and 0); production DDR/cache logic is unchanged.
+`build.config` records those build-time parameters beside the source hashes.
 
 ## Reset without another upload
 
