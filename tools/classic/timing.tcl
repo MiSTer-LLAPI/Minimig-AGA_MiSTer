@@ -20,6 +20,31 @@ proc save_clock_evidence {report_dir prefix} {
 # lookup alone cannot prove which propagated clock reaches each register.
 # get_path_info -to_clock supplies that evidence; the independent clock checks
 # must also reject any additional clock on these non-video endpoints.
+proc classic_sdram_node_identity {node} {
+    set type [get_node_info -type $node]
+    set name [get_node_info -name $node]
+    set cell ""
+    set cell_name ""
+    set cell_type ""
+    if {$type ne "port"} {
+        if {$type eq "pin"} { set cell [get_pin_info -parent_cell $node] } \
+        else { set cell [get_node_info -cell $node] }
+        set cell_name [get_cell_info -name $cell]
+        set cell_type [get_cell_info -wysiwyg_type $cell]
+    }
+    set signature [list $type $name $cell_name $cell_type]
+    set fields [list $node $type $name $cell $cell_name $cell_type]
+    foreach kind {clock synch asynch fanout} {
+        set edges [lsort [get_node_info -${kind}_edges $node]]
+        lappend signature $edges
+        lappend fields [join $edges {;}]
+    }
+    foreach field $fields {
+        if {[regexp {[\t\r\n]} $field]} { error "Invalid SDRAM identity TSV field" }
+    }
+    return [dict create key [list $type $name] signature $signature fields $fields]
+}
+
 proc classic_sdram_output_evidence {report_dir} {
     set completion [file join $report_dir sdram-output-complete.tsv]
     file delete -force $completion
@@ -59,6 +84,8 @@ proc classic_sdram_output_evidence {report_dir} {
     }
     set outputs [get_registers -nowarn {*|sd_addr[*] *|sd_ba[*]}]
     set endpoints {}
+    set identities {}
+    set identity_index {}
     set address_bits {}
     set bank_bits {}
     foreach_in_collection node $outputs {
@@ -84,13 +111,29 @@ proc classic_sdram_output_evidence {report_dir} {
             lappend bank_bits $bit
         }
         dict set endpoints $node $name
+        set identity [classic_sdram_node_identity $node]
+        set key [dict get $identity key]
+        if {[lindex $key 0] ne "reg" || [dict exists $identity_index $key]} {
+            error "Non-register or ambiguous SDRAM endpoint identity: $key"
+        }
+        dict set identities $node $identity
+        dict set identity_index $key $node
     }
     if {[lsort -integer $address_bits] ne {0 1 2 3 4 5 6 7 8 9 10 11 12}} {
         error "SDRAM audit lacks the thirteen address output bits"
     }
     set limit [dict size $endpoints]
+    set identity_header "node_id\tnode_type\tnode_name\tcell_id\tcell_name\twysiwyg_type\tclock_edges\tsynch_edges\tasynch_edges\tfanout_edges"
+    set endpoints_file [open [file join $report_dir sdram-output-endpoints.tsv] w]
+    puts $endpoints_file $identity_header
+    dict for {node identity} $identities {
+        puts $endpoints_file [join [dict get $identity fields] "\t"]
+    }
+    close $endpoints_file
+    set aliases_file [open [file join $report_dir sdram-output-path-identities.tsv] w]
+    puts $aliases_file "query\tcheck\tselected_register_id\t$identity_header"
     set paths_file [open [file join $report_dir sdram-output-paths.tsv] w]
-    puts $paths_file "query\tcheck\tendpoint_id\tendpoint_name\tsource_clock_id\tsource_clock_name\tdestination_clock_id\tdestination_clock_name\tsource_inverted\tdestination_inverted\tsetup_start\tsetup_end\thold_start\thold_end\tclock_relationship\tlaunch_time\tlatch_time\tslack_ns"
+    puts $paths_file "query\tcheck\tendpoint_id\tendpoint_name\tselected_register_id\tsource_clock_id\tsource_clock_name\tdestination_clock_id\tdestination_clock_name\tsource_inverted\tdestination_inverted\tsetup_start\tsetup_end\thold_start\thold_end\tclock_relationship\tlaunch_time\tlatch_time\tslack_ns"
     set missing_file [open [file join $report_dir sdram-output-absent.tsv] w]
     puts $missing_file "query\tcheck\tendpoint_id\tendpoint_name\treason"
     set observations {}
@@ -105,10 +148,17 @@ proc classic_sdram_output_evidence {report_dir} {
                 set seen {}
                 foreach_in_collection path $paths {
                     set node [get_path_info -to $path]
-                    if {![dict exists $endpoints $node] || [dict exists $seen $node]} {
-                        error "Unexpected or repeated SDRAM path endpoint $node"
+                    # get_path_info returns node_N in real 17.0.2 while
+                    # get_registers returns reg_N. Compare API identities,
+                    # never infer identity by editing the ID's prefix.
+                    set identity [classic_sdram_node_identity $node]
+                    set key [dict get $identity key]
+                    set selected ""
+                    if {[dict exists $identity_index $key]} {
+                        set selected [dict get $identity_index $key]
                     }
-                    dict set seen $node 1
+                    puts $aliases_file [join [concat [list $query $check $selected] \
+                        [dict get $identity fields]] "\t"]
                     set from [get_path_info -from_clock $path]
                     set to [get_path_info -to_clock $path]
                     set from_name ""
@@ -121,7 +171,7 @@ proc classic_sdram_output_evidence {report_dir} {
                     set se [get_path_info -setup_end_multicycle $path]
                     set hs [get_path_info -hold_start_multicycle $path]
                     set he [get_path_info -hold_end_multicycle $path]
-                    set fields [list $query $check $node [dict get $endpoints $node] \
+                    set fields [list $query $check $node [lindex $key 1] $selected \
                         $from $from_name $to $to_name $from_inverted $to_inverted $ss $se $hs $he \
                         [get_path_info -clock_relationship $path] [get_path_info -launch_time $path] \
                         [get_path_info -latch_time $path] [get_path_info -slack $path]]
@@ -129,6 +179,13 @@ proc classic_sdram_output_evidence {report_dir} {
                         if {[regexp {[\t\r\n]} $field]} { error "Invalid SDRAM TSV field" }
                     }
                     puts $paths_file [join $fields "\t"]
+                    # Record the observed fields before rejecting a future
+                    # object/API mismatch, so the failure remains diagnosable.
+                    if {$selected eq "" || [dict exists $seen $selected] ||
+                        [dict get $identity signature] ne [dict get $identities $selected signature]} {
+                        error "Unexpected, repeated or inconsistent SDRAM path identity $node: $key"
+                    }
+                    dict set seen $selected 1
                     if {$to ne [dict get $clock_ids fast] || $to_inverted != 0} {
                         error "SDRAM output is not driven by the positive fast clock"
                     }
@@ -157,6 +214,7 @@ proc classic_sdram_output_evidence {report_dir} {
         }
     } message]
     close $paths_file
+    close $aliases_file
     close $missing_file
     if {$failed} { error $message }
     set channel [open $completion w]
