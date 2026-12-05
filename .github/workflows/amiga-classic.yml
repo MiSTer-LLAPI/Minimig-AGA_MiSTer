@@ -42,7 +42,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: amiga-classic-${{ github.ref }}-${{ inputs.cpu || 'all' }}-${{ inputs.recheck_run || 'build' }}
+  group: amiga-classic-${{ github.ref }}-${{ inputs.cpu || 'all' }}-${{ inputs.recheck_run || (inputs.quartus && 'build' || 'simulation') }}
   cancel-in-progress: false
 
 defaults:
