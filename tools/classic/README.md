@@ -55,6 +55,15 @@ fast and slow models, every check/corner, finite slack values, and no negative
 slack. It does not confuse Fmax with timing closure or overwrite a failing
 corner with a later passing value.
 
+The Classic SDRAM address outputs have a narrowly scoped capture constraint:
+system-clock launches to `ram1.sd_addr`/`sd_ba` receive two fast-clock periods,
+with the matching hold adjustment. The controller's feedback and control
+registers retain their normal requirements. The
+[capture argument and regression evidence](SDRAM-TIMING.md) explain the scope.
+After saving corner results, the auditor reads back each output's actual
+destination clock and the setup/hold multipliers on existing slow paths.
+Missing endpoints, wrong clocks or a contract mismatch reject acceptance.
+
 The gate also requires the 50 MHz `FPGA_CLK2_50` reference and active derived
 core PLL clocks near **113.500640 MHz** and **28.375160 MHz**, with their 4:1
 period relationship. `check_timing` must report zero `no_clock`,

@@ -20,7 +20,7 @@ sha256sum "${sources[@]}" tests/classic/system_top.sv tests/classic/system_main.
  rtl/fx68k/microrom.mem rtl/fx68k/nanorom.mem \
  rtl/classic/nuked/68k_ncode.txt rtl/classic/nuked/68k_ucode.txt > "$builddir/source.sha256"
 macros=(-DAMIGA_CLASSIC=1)
-extra_sources=()
+extra_sources=(tests/classic/sdram_phase_monitor.sv)
 extra_params=(-GDDR_LAT="${CLASSIC_DDR_LAT:-16}" -GDDR_WRITE_GAP="${CLASSIC_DDR_WRITE_GAP:-0}")
 if [[ "$cpu" == nuked ]];then macros+=(-DAMIGA_CLASSIC_NUKED=1);fi
 if [[ "$cpu" == jtframe ]];then

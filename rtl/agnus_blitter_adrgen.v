@@ -81,7 +81,16 @@ assign bltptl_out = bltptl[bltptr_sel];
 
 assign bltptr_out = {bltpth_out, bltptl_out};	
 	
+`ifdef AMIGA_CLASSIC
+// Agnus consumes this address only when ack_blt is asserted. In every DMA
+// state ack_blt implies enaptr, so the DMA pointer is always ptrsel. Keep the
+// register-write/read-modify-write mux above unchanged, but give the DMA bus
+// its own read port: it must not pass through the custom-register address
+// decoder and arbitration again. No clock or bus-cycle latency is added.
+assign address_out = {bltpth[ptrsel], bltptl[ptrsel]};
+`else
 assign address_out = bltptr_out;
+`endif
     
 //--------------------------------------------------------------------------------------
 

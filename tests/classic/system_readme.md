@@ -94,6 +94,27 @@ fallback evidence are documented in
 simulation (defaults 16 and 0); production DDR/cache logic is unchanged.
 `build.config` records those build-time parameters beside the source hashes.
 
+## SDRAM address capture monitor
+
+Every CPU/profile now includes `sdram_phase_monitor.sv`. It observes the actual
+system and fast clocks, the controller's row selection and its registered
+address outputs. An active row must be captured in state zero exactly two
+fast edges after a system edge. Outside that window, the row must come from
+the fast-domain feedback registers. The following edge verifies the actual
+registered output, including any pending comparison at the end of simulation.
+Reset never disables these checks; the reset counter reports sampled pulses,
+so a shorter pulse need not increment it.
+
+`bash tests/classic/sdram_phase_test.sh` runs a separate lightweight regression
+using the real Amiga clock generator and SDRAM controller. Four initial clock
+alignments each exercise 288 reset timing/duration pairs. The passing run
+checked 46,588 captures; three deliberate faults in disposable copies are
+rejected for early capture, a phase-gate bypass and incorrect registered data.
+The monitor's scheduling was checked in Icarus and Verilator. This is evidence
+for the narrow internal output-register relationship described in
+[SDRAM-TIMING.md](../../tools/classic/SDRAM-TIMING.md), not external pin timing
+or a claim about PLL relock.
+
 ## Reset without another upload
 
 `SYSTEM_REBOOT=1` adds a second execution after the first CPU-written PASS.

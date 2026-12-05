@@ -176,6 +176,18 @@ sdram_model sdram
 	.we_n  (sd_we_n)
 );
 
+// The narrow timing relationship applies only to the external address
+// registers. Observe the actual controller clocks, pre-NBA capture selection
+// and following registered value through normal boot, upload and reset.
+classic_sdram_phase_monitor sdram_phase_monitor
+(
+	.source_clk(emu.clk_sys), .fast_clk(emu.clk_114), .reset_async(emu.reset),
+	.sdram_state(emu.ram1.sdram_state), .p_act(emu.ram1.p_act),
+	.chip_req(emu.ram1.chip_req), .row(emu.ram1.row),
+	.held_row({emu.ram1.p_ba,emu.ram1.p_addr}),
+	.sd_addr(sd_a), .sd_ba(sd_ba)
+);
+
 ddr3_model #(.LAT(DDR_LAT), .WRITE_GAP(DDR_WRITE_GAP)) ddr3
 (
 	.clk        (dd_clk),

@@ -25,6 +25,8 @@ run() {
 run baseline bash tests/classic/baseline_test.sh
 run host bash tests/classic/host_test.sh
 run floppy bash tests/classic/floppy_test.sh
+run blitter_address bash tests/classic/blitter_address_test.sh
+run sdram_phase bash tests/classic/sdram_phase_test.sh
 run ide bash tests/classic/ide_test.sh
 run keyboard_mouse bash tests/classic/input_bridge.sh
 run controllers bash tests/classic/controllers.sh

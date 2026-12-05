@@ -13,6 +13,8 @@ first completed FPGA fits used **Quartus 17.0.2 Build 602 Lite**.
 | `tests/classic/baseline_test.sh` | PASS | Classic configuration clamps; 24-bit wrapper/Autoconfig policy using a CPU fixture; real Gayle one-channel CS1/CS2 and 16-bit behaviour |
 | `tests/classic/host_test.sh` | PASS | 256 model/RAM cases; real userio/68000 bridge framing; complete 256/512 KiB ROM maps; in-flight FIFO bytes, final acknowledgement, invalid input, retained-ROM reset and interrupted-upload recovery |
 | `tests/classic/floppy_test.sh` | PASS | Independent MFM vectors, checksums, block backpressure, ADF read/write and routing; actual Paula/FIFO register-started DMA, word sync and completed sector writes |
+| `tests/classic/blitter_address_test.sh` | PASS | Real Agnus arbitration and blitter: 1,434 consumed DMA addresses match the original mux, 821 CPU register writes and 5,374 control/bank/read-path comparisons; all seven DMA-consuming states and stalls/resets covered |
+| `tests/classic/sdram_phase_test.sh` | PASS | Real clock generator/controller: four clock starts, 1,152 reset cases and 46,588 checked output captures; early-capture, phase-bypass and incorrect-data negative controls fail |
 | `tests/classic/ide_test.sh` | PASS | Real `ide.v`: IDENTIFY, CHS/LBA, multi-sector reads/writes, master/slave, read-only media, bounds, MULTIPLE, flush response, reset and timeout; mount-time geometry checked against 199,893 independent division results |
 | `tests/classic/input_bridge.sh` | PASS | Key mapping, make/break queue/pacing and actual CIA SDR capture, Caps Lock, modifiers, mouse deltas/buttons and reset chord |
 | `tests/classic/controllers.sh` | PASS | USB/native/LLAPI mapping, USER isolation, 150 microsecond mode guard, OSD handling and inactive LLAPI cleanup |
@@ -202,21 +204,24 @@ both before and after the external reset. The JTFRAME job also passed its ten
 directed phase/fallback scenarios. These are digital simulation results with
 an original diagnostic ROM; the fit/timing results remain separate.
 
-### Second FX68K and Nuked fits
+### Second FX68K, JTFRAME and Nuked fits
 
-The two `cf8cdac` fits completed successfully and retained source/database
+All three `cf8cdac` fits completed successfully and retained source/database
 checkpoints with verified SHA-256 values. Their measured setup slacks are:
 
 | Target | ALMs | Registers | Slow 100 C setup | Slow -40 C setup | Fast-corner setup |
 | --- | ---: | ---: | ---: | ---: | --- |
 | FX68K | 20,026 (48%) | 28,322 | -4.516 ns | -4.035 ns | +1.662 / +2.723 ns |
+| JTFRAME | 20,163 (48%) | 28,430 | -5.065 ns | -4.638 ns | +1.526 / +2.541 ns |
 | Nuked | 21,683 (52%) | 28,968 | -5.719 ns | -5.442 ns | +1.107 / +2.164 ns |
 
 Hold, recovery, removal and minimum-pulse-width remain positive at all four
 corners. The critical setup path is now from the 28 MHz chipset domain,
 through Copper/Agnus/Blitter address selection, into the 114 MHz SDRAM
 address registers. The reported relationship is 8.808 ns; the worst data
-delays are 13.442 ns (FX68K) and 14.670 ns (Nuked). This requires a separate
+delays are 13.442 ns (FX68K), 13.980 ns (JTFRAME) and 14.670 ns (Nuked).
+JTFRAME's worst path begins in bitplane/beam state and ends at `sd_addr[7]`.
+This requires a separate
 review of address logic and the SDRAM capture schedule. Timing is still rejected.
 
 The added inventory also exposed an actual tool-version difference:
@@ -224,7 +229,47 @@ Quartus 17.0.2 Lite rejects `get_fanins -stop_at_clocks`. The collector now
 uses the supported queries, records their actual fanins without assuming an
 intermediate stopping point, and exports the installed command's help. The
 corner reports were saved before that failure; it did not hide the negative
-slacks. The third, JTFRAME fit remains in progress at this checkpoint.
+slacks. The JTFRAME job completed with the same collector error; all three
+reports and fitted checkpoints were downloaded and their hashes verified.
+
+### Blitter address path and SDRAM capture follow-up
+
+The Classic blitter now gives its DMA address bus a separate read port selected
+by `ptrsel`. The existing custom-register write/read-modify-write mux and pointer
+arithmetic are unchanged. Agnus consumes this bus only on `ack_blt`, which in
+all seven DMA-consuming states implies `enaptr`; therefore the selected pointer
+is the same as the original expression on every consumed cycle. This removes
+the redundant custom-register decode/arbitration dependence without adding a
+clock or bus cycle. The upstream non-Classic branch remains unchanged.
+
+A regression compares two actual Agnus/blitter instances, with the original
+address expression as the reference. It passed 1,434 consumed DMA addresses,
+821 CPU writes and 5,374 control/bank/read-path comparisons. The 1,582 differences
+on unconsumed addresses are expected for the separate read port. Every DMA
+state includes stalls and reset, with fifteen channel masks, sixteen line-mode
+configurations and pointer writes during real BLS pauses. Negative-control
+copies with a wrong pointer or broken `enaptr` implication fail the regression.
+The test is now included in the functional runner. These are digital-equivalence
+observations; a new fit is required to measure their timing effect.
+
+The SDRAM review separately established that the live row is captured by
+`ram1.sd_addr`/`sd_ba` at the second fast edge after a system-clock launch.
+The proposed constraint is restricted to those outputs, with setup end 2 and
+hold end 1; feedback from fast-domain registers keeps its normal requirement.
+`p_addr`, `p_ba` and all control endpoints retain single-cycle timing. The
+[capture argument and its limits](tools/classic/SDRAM-TIMING.md) require real
+TimeQuest readback and a new fit before acceptance. The initial passive trace
+observed 4,151,799 capture opportunities and 288 reset alignment/duration pairs;
+this evidence does not establish external SDRAM or runtime-PLL timing.
+
+The investigation is now reproducible through the committed passive monitor
+and lightweight reset sweep. Icarus passed four initial clock alignments with
+288 reset pairs each (1,152 cases and 46,588 captures); all three deliberate
+faults failed for their expected reason. The same directed bench passed in
+Verilator, and the complete FX68K system elaborated with the monitor. Every
+CPU/profile system run now includes it, without disabling checks during reset.
+The new full-system execution and fitted constraint readback remain separate
+gates for the next revision.
 
 ### Platform clock diagnostics
 
@@ -256,6 +301,15 @@ overridden by the final `ON`. The restorer accepts only the byte-identical
 staged QSF or this exact observed transformation for the recorded tool version,
 preserves the fitted QSF and records source/staged/fitted hashes separately.
 The source identity and all effective timing assignments remain checked.
+
+The first real [TimeQuest recheck, run 47555468756](https://github.com/MiSTer-LLAPI/Minimig-AGA_MiSTer/actions/runs/47555468756),
+successfully restored and relocated the FX68K fitted database, then recalculated
+all four corners in 17 seconds. Its provenance preserves fit `cf8cdac` separately
+from auditor `d86e493`. No mapping, fitting, assembler or RBF packaging ran.
+The new collector stopped when a full-name query could not resolve a fitted
+DDIO register; its HPS exports also showed that unbounded fanin traversal passes
+through PLL targets to the reference inputs. These are collector issues to fix,
+not evidence that the measured negative setup slack has disappeared.
 
 ### Build provenance across the JTFRAME addition
 
