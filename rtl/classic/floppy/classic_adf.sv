@@ -126,7 +126,8 @@ module classic_adf #(
         .dec_reset(dec_reset), .dec_track(write_track), .dec_valid(dec_valid), .dec_word(word_rx),
         .dec_ready(dec_ready), .dec_commit(dec_commit), .dec_sector(dec_sector), .dec_error(dec_error)
     );
-    generate for (genvar n = 0; n < 4; n = n + 1) begin : sd_ports
+    genvar n;
+    generate for (n = 0; n < 4; n = n + 1) begin : sd_ports
         assign sd_lba[n] = op_lba;
         assign sd_buff_din[n] = host_data;
     end endgenerate

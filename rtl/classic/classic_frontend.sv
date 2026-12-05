@@ -66,9 +66,12 @@ module classic_frontend(
  wire [15:0] ioctl_index;
  wire [26:0] ioctl_addr;
  wire [7:0] ioctl_dout;
- for(genvar b=0;b<6;b=b+1)begin:single_sector
+ genvar b,f,h;
+ generate
+ for(b=0;b<6;b=b+1)begin:single_sector
   assign sd_blk_cnt[b]=0;
  end
+ endgenerate
  hps_io #(.CONF_STR(CONF_STR),.CONF_STR_BRAM(0),.WIDE(0),.VDNUM(6)) host_io(
   .clk_sys(clk_sys),.HPS_BUS(HPS_BUS),
   .status(selected_status),.status_menumask(menu_mask),
@@ -136,12 +139,14 @@ module classic_frontend(
  );
  wire [31:0] adf_lba[4],hdf_lba[2];
  wire [7:0] adf_data[4],hdf_data[2];
- for(genvar f=0;f<4;f=f+1)begin:floppy_slots
+ generate
+ for(f=0;f<4;f=f+1)begin:floppy_slots
   assign sd_lba[f]=adf_lba[f];assign sd_buff_din[f]=adf_data[f];
  end
- for(genvar h=0;h<2;h=h+1)begin:hardfile_slots
+ for(h=0;h<2;h=h+1)begin:hardfile_slots
   assign sd_lba[h+4]=hdf_lba[h];assign sd_buff_din[h+4]=hdf_data[h];
  end
+ endgenerate
  // Retain a final byte after ACK falls, but never accept the other media
  // class's buffer writes while its ACK is active.
  classic_adf floppies(
