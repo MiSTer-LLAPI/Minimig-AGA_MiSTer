@@ -26,12 +26,18 @@ on:
         type: choice
         default: all
         options: [all, fx68k, nuked, jtframe]
+      recheck_run:
+        description: 'Optional original full-build run ID: reanalyse its fit without compiling again'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: amiga-classic-${{ github.ref }}-${{ inputs.cpu || 'all' }}
+  group: amiga-classic-${{ github.ref }}-${{ inputs.cpu || 'all' }}-${{ inputs.recheck_run || 'build' }}
   cancel-in-progress: false
 
 defaults:
@@ -49,7 +55,9 @@ jobs:
       - name: Install functional-test dependencies
         run: sudo apt-get update && sudo apt-get install -y iverilog python3
       - name: Test build acceptance rules
-        run: python3 tools/classic/test_build_tools.py
+        run: |
+          python3 tools/classic/test_build_tools.py
+          python3 tools/classic/test_recheck_tools.py
       - name: Run functional and integration suites
         env:
           CLASSIC_TEST_DIR: ${{ runner.temp }}/classic-functional
@@ -67,6 +75,9 @@ jobs:
           path: ${{ runner.temp }}/classic-functional/
 
   system:
+    # A recheck proves source identity and requires the original simulation
+    # jobs to have passed before it can restore a fitted database.
+    if: ${{ inputs.recheck_run == '' }}
     runs-on: ubuntu-24.04
     # Ubuntu 24.04's Verilator predates PROCASSWIRE support. Debian trixie
     # supplies the same 5.032 series used for the local full-system tests.
@@ -144,7 +155,7 @@ jobs:
             ${{ runner.temp }}/classic-${{ matrix.cpu }}/phase/*.log
 
   quartus:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.quartus }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.quartus || inputs.recheck_run != '') }}
     # Synthesis and simulation can run independently. A candidate is verified
     # only when this complete workflow succeeds; parallel compilation exposes
     # tool-specific errors without waiting for the long ROM-transfer tests.
@@ -159,7 +170,50 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Fetch and verify the original fit and simulation provenance
+        if: ${{ inputs.recheck_run != '' }}
+        env:
+          CPU: ${{ matrix.cpu }}
+          CLASSIC_RECHECK_RUN: ${{ inputs.recheck_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$CLASSIC_RECHECK_RUN" =~ ^[0-9]+$ ]]
+          prior="output_files/classic-input/$CPU"
+          mkdir -p "$prior"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CLASSIC_RECHECK_RUN" > "$prior/source-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CLASSIC_RECHECK_RUN/jobs?per_page=100" > "$prior/source-jobs.json"
+          mkdir -p output_files/classic-ci
+          cp "$prior/source-run.json" "$prior/source-jobs.json" output_files/classic-ci/
+          run_number=$(python3 - "$prior" "$CPU" "$CLASSIC_RECHECK_RUN" <<'PY'
+          import json, os, pathlib, sys
+          prior, cpu, run_id = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+          run = json.loads((prior/'source-run.json').read_text())
+          jobs = json.loads((prior/'source-jobs.json').read_text())
+          assert run['id'] == run_id and run['repository']['full_name'] == os.environ['GITHUB_REPOSITORY']
+          assert run['path'] == '.github/workflows/amiga-classic.yml', 'Wrong source workflow'
+          assert jobs['total_count'] == len(jobs['jobs']), 'Incomplete source job list'
+          for name in ('functional', 'system ('+cpu+')'):
+              matches = [job for job in jobs['jobs'] if job['name'] == name]
+              assert len(matches) == 1 and matches[0]['conclusion'] == 'success', 'Original simulation not passed: '+name
+              assert matches[0]['head_sha'] == run['head_sha'], 'Simulation source mismatch'
+          assert isinstance(run['run_number'], int) and run['run_number'] > 0
+          print(run['run_number'])
+          PY
+          )
+          gh run download "$CLASSIC_RECHECK_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "AmigaClassic-quartus-$CPU-$run_number" --dir "$prior"
+          python3 - "$prior" "$CPU" <<'PY'
+          import json, pathlib, sys
+          prior, cpu = pathlib.Path(sys.argv[1]), sys.argv[2]
+          # Keep API provenance outside the artifact extraction directory.
+          run = json.loads(pathlib.Path('output_files/classic-ci/source-run.json').read_text())
+          manifest = json.loads((prior/cpu/'source-manifest.json').read_text())
+          assert manifest['cpu'] == cpu and manifest['source_commit'] == run['head_sha'], 'Fit/run provenance mismatch'
+          assert manifest['working_tree_changed'] is False, 'Original fit did not use a clean checkout'
+          assert (prior/cpu/'quartus-project.tar.gz').is_file(), 'This run has no database checkpoint'
+          PY
       - name: Compile isolated variant and enforce static timing
+        if: ${{ inputs.recheck_run == '' }}
         env:
           CPU: ${{ matrix.cpu }}
           CLASSIC_BUILD_IMAGE: ghcr.io/raetro/quartus:17.0
@@ -174,6 +228,20 @@ jobs:
             -e CLASSIC_BUILD_IMAGE -e CLASSIC_BUILD_IMAGE_ID="$image_id" \
             -e CLASSIC_ARCHIVE_PROJECT=1 \
             "$image_id" bash tools/classic/build.sh "$CPU" "output_files/classic-ci/$CPU"
+      - name: Reanalyse the original fit with the current timing auditor
+        if: ${{ inputs.recheck_run != '' }}
+        env:
+          CPU: ${{ matrix.cpu }}
+          CLASSIC_BUILD_IMAGE: ghcr.io/raetro/quartus:17.0
+        run: |
+          mkdir -p output_files/classic-ci
+          docker pull "$CLASSIC_BUILD_IMAGE" 2>&1 | tee output_files/classic-ci/docker-pull.log
+          docker image inspect "$CLASSIC_BUILD_IMAGE" > output_files/classic-ci/docker-image.json
+          image_id=$(docker image inspect --format '{{.Id}}' "$CLASSIC_BUILD_IMAGE")
+          docker run --rm -v "$GITHUB_WORKSPACE:/build" -w /build \
+            -e CLASSIC_BUILD_IMAGE -e CLASSIC_BUILD_IMAGE_ID="$image_id" \
+            "$image_id" bash tools/classic/recheck.sh "$CPU" \
+              "output_files/classic-input/$CPU/$CPU" "output_files/classic-ci/$CPU"
       - name: Keep build reports and only timing-gated RBFs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -181,7 +249,9 @@ jobs:
           name: AmigaClassic-quartus-${{ matrix.cpu }}-${{ github.run_number }}
           retention-days: 30
           if-no-files-found: error
-          path: output_files/classic-ci/
+          path: |
+            output_files/classic-ci/
+            !output_files/classic-ci/${{ matrix.cpu }}/project/**
 
 # No release, commit, push or deployment job. xM68K remains absent because
 # its public CPU RTL is not available in this project.

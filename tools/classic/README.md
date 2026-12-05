@@ -121,6 +121,50 @@ upstream digest. The workflow retains reports and timing-gated RBFs as artifacts
 it creates no releases, pushes no commits and deploys nothing. Missing tools,
 image-pull failure, compilation failure and timing failure remain failing jobs.
 
+## Reanalyse an existing fit
+
+An auditor-only change can use an archived database instead of repeating
+mapping and fitting. For a local recheck, use the same Quartus 17.0
+Version/Build/Edition and the exact `build_image_id` recorded in the source
+manifest:
+
+```sh
+CLASSIC_BUILD_IMAGE_ID='<original image identity>' \
+  bash tools/classic/recheck.sh fx68k /path/to/original-artifact/fx68k /tmp/classic-recheck-fx68k
+```
+
+The helper verifies the archive SHA-256, metadata, CPU and successful fit,
+then requires the current synthesis sources and constraints to match the
+original manifest. A conservative superset of HDL, QSF/QIP/SDC, initialization
+files and all `rtl/` and `sys/` files must be unchanged. It replaces only the
+three timing-auditor files, runs TimeQuest and applies the gate. Only after
+acceptance does it run the Quartus assembler on that database to regenerate
+the programming image. There is no map, fit or pre-flow-script invocation.
+
+`source-manifest.json` continues to identify the original fit.
+`recheck-provenance.json` separately records its checkpoint hash and source
+commit, the new auditor commit/hashes and the verified input set.
+`recheck-result.json` records `fit_rerun=false`. A new output directory is
+mandatory. Local output retains the restored project and partial reports on
+failure; CI keeps the reports and excludes the restored project directory
+from its artifact. The original full-build checkpoint remains the source
+for subsequent rechecks.
+
+In **Run workflow**, set `recheck_run` to the original full-build Actions run
+ID and choose `cpu`. This mode checks that the original functional suite and
+the matching CPU's complete-system job passed, and that the downloaded fit
+manifest matches that run's commit. The current functional suites still run;
+the repeated complete-system job is skipped because the hardware sources
+must be identical. A failing source-identity or simulation-provenance check
+stops before TimeQuest. `recheck_run` activates the Quartus job independently
+of the fresh-build `quartus` checkbox. The full recheck workflow must pass.
+
+The restore/orchestration guards passed 21 synthetic fixtures, including
+negative archive/input/provenance cases. Mock commands establish the expected
+STA-to-gate-to-assembler order only. Relocation of a real Quartus database and
+standalone assembly remain unproved until the first real recheck; an error
+preserves the evidence and does not silently trigger a new fit.
+
 ## Primary references
 
 - [Quartus 17.0 `get_timing_paths`](https://resources.altera.com/quartushelp/17.0/tafs/tafs/tcl_pkg_sta_ver_1.0_cmd_get_timing_paths.htm)

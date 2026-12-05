@@ -5,10 +5,10 @@ OCS/ECS, a 68000, native Amiga SNAC inputs and LLAPI. Its menu, selectors,
 configuration layout, ROM loader and disk adapters are owned by this core.
 It uses the **unmodified official Main MiSTer** through generic `hps_io`.
 
-This is source under development. Functional simulation results are recorded
-in [CLASSIC-VALIDATION.md](CLASSIC-VALIDATION.md). They are not FPGA synthesis,
-timing closure, a physical boot or a software-compatibility certification.
-No tested RBF is supplied with this initial implementation.
+This is source under development. Simulation and actual Quartus fit results
+are recorded in [CLASSIC-VALIDATION.md](CLASSIC-VALIDATION.md). The first fits
+completed but failed timing acceptance; no accepted RBF is supplied yet.
+Physical boot and software compatibility remain unvalidated.
 
 ## Independent menu and host services
 
@@ -233,9 +233,12 @@ Quartus instructions and the manual build gate are supplied in
 [`tools/classic/`](tools/classic/). A fit must pass its timing check before
 an RBF is considered for hardware testing. This environment has no Quartus
 installation; the GitHub Actions workflow runs Quartus 17 in an isolated
-container. The first attempts exposed Python 3.5 path handling and generate
-syntax incompatibilities, now corrected. Consult the validation record and
-the actual workflow result before treating any build as accepted.
+container. After correcting tool-compatibility errors, all three first fits
+completed with 48-53% ALM use but failed setup timing in the shared IDE geometry
+calculation. A sequential calculation replaces that path and is undergoing
+new fits. HPS/video clock diagnostics also need the structural evidence now
+collected by the auditor. Consult the validation record and actual workflow
+result before treating any build as accepted.
 
 ## Provenance
 
