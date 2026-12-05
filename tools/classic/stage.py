@@ -41,7 +41,8 @@ def stage(root, work, out, cpu):
         dst = work / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
-        shutil.copymode(src, dst)
+        # Quartus 17 SDK ships Python 3.5, before shutil accepts PathLike.
+        shutil.copymode(str(src), str(dst))
         files.append({'path': str(rel), 'sha256': hashlib.sha256(data).hexdigest()})
     for name in ('AmigaClassic.qpf', 'AmigaClassic.qsf', 'classic.qip', 'tools/classic/timing.tcl'):
         if not (work / name).is_file():

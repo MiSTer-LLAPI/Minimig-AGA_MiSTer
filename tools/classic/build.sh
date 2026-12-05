@@ -40,7 +40,7 @@ for path in source.rglob('*'):
     if path.is_file() and path.suffix in {'.rpt', '.summary', '.json', '.tsv'}:
         dest = target / path.relative_to(source)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, dest)
+        shutil.copy2(str(path), str(dest))
 PY
  fi
  python3 - "$out" "$cpu" "$status" "$stage" <<'PY'
@@ -65,6 +65,7 @@ stage=source_snapshot
 python3 "$root/tools/classic/stage.py" "$root" "$work" "$out" "$cpu"
 export AMIGA_CLASSIC_CPU=$cpu
 export TZ=UTC
+python3 --version 2>&1 | tee "$out/python-version.txt"
 quartus_sh --version | tee "$out/quartus-version.txt"
 
 cd "$work"
