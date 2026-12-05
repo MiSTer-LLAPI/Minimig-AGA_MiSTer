@@ -1,0 +1,5 @@
+# Preserve vendored Nuked files byte-for-byte, including original CRLF and
+# whitespace, so their pinned provenance hashes survive checkout and patches.
+rtl/classic/nuked/68k.v -text -whitespace
+rtl/classic/nuked/68k_ucode.txt -text -whitespace
+rtl/classic/nuked/68k_ncode.txt -text -whitespace

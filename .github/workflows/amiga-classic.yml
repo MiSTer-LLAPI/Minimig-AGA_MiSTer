@@ -1,0 +1,155 @@
+name: Amiga Classic verification
+
+on:
+  push:
+    branches: [amiga-classic]
+  pull_request:
+    paths:
+      - 'AmigaClassic.*'
+      - 'classic.qip'
+      - 'Minimig.sv'
+      - 'rtl/**'
+      - 'sys/**'
+      - 'tests/**'
+      - 'tools/classic/**'
+      - '.github/workflows/amiga-classic.yml'
+  workflow_dispatch:
+    inputs:
+      quartus:
+        description: 'Also compile both RBF variants with Quartus (several hours; artifacts only)'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amiga-classic-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  functional:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install functional-test dependencies
+        run: sudo apt-get update && sudo apt-get install -y iverilog python3
+      - name: Test build acceptance rules
+        run: python3 tools/classic/test_build_tools.py
+      - name: Run functional and integration suites
+        env:
+          CLASSIC_TEST_DIR: ${{ runner.temp }}/classic-functional
+        run: |
+          mkdir -p "$CLASSIC_TEST_DIR"
+          iverilog -V > "$CLASSIC_TEST_DIR/iverilog-version.txt" 2>&1
+          bash tests/classic/run.sh 2>&1 | tee "$CLASSIC_TEST_DIR/suites.log"
+      - name: Keep functional-test logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AmigaClassic-functional-${{ github.run_number }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/classic-functional/
+
+  system:
+    runs-on: ubuntu-24.04
+    # Ubuntu 24.04's Verilator predates PROCASSWIRE support. Debian trixie
+    # supplies the same 5.032 series used for the local full-system tests.
+    container: debian:trixie-slim
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [fx68k, nuked]
+    steps:
+      - name: Install full-system simulation dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3 g++ make verilator
+          python3 - <<'PY'
+          import re, subprocess
+          version = subprocess.check_output(['verilator', '--version'], text=True)
+          print(version)
+          match = re.search(r'Verilator (\d+)\.(\d+)', version)
+          assert match and tuple(map(int, match.groups())) >= (5, 32), 'Verilator >= 5.032 required'
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Elaborate complete core
+        env:
+          CLASSIC_LINT_DIR: ${{ runner.temp }}/classic-${{ matrix.cpu }}/lint
+          CPU: ${{ matrix.cpu }}
+        run: |
+          mkdir -p "$CLASSIC_LINT_DIR"
+          verilator --version > "$CLASSIC_LINT_DIR/verilator-version.txt"
+          bash tests/classic/lint.sh "$CPU" 2>&1 | tee "$CLASSIC_LINT_DIR/runner.log"
+      - name: Run synthetic-ROM full-system boot
+        env:
+          CPU: ${{ matrix.cpu }}
+          JOBS: '2'
+        run: |
+          out="$RUNNER_TEMP/classic-$CPU/system"
+          mkdir -p "$out"
+          bash tests/classic/system_test.sh "$CPU" "$out" 2>&1 | tee "$out/runner.log"
+      - name: Keep full-system logs and source hashes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AmigaClassic-system-${{ matrix.cpu }}-${{ github.run_number }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/classic-${{ matrix.cpu }}/lint/*.log
+            ${{ runner.temp }}/classic-${{ matrix.cpu }}/lint/*-version.txt
+            ${{ runner.temp }}/classic-${{ matrix.cpu }}/system/*.log
+            ${{ runner.temp }}/classic-${{ matrix.cpu }}/system/*.sha256
+
+  quartus:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.quartus }}
+    needs: [functional, system]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        cpu: [fx68k, nuked]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile isolated variant and enforce static timing
+        env:
+          CPU: ${{ matrix.cpu }}
+          CLASSIC_BUILD_IMAGE: ghcr.io/raetro/quartus:17.0
+        run: |
+          mkdir -p output_files/classic-ci
+          docker pull "$CLASSIC_BUILD_IMAGE" 2>&1 | tee output_files/classic-ci/docker-pull.log
+          docker image inspect "$CLASSIC_BUILD_IMAGE" > output_files/classic-ci/docker-image.json
+          image_id=$(docker image inspect --format '{{.Id}}' "$CLASSIC_BUILD_IMAGE")
+          # Run the exact pulled local image; record its identity in the
+          # source manifest. A mutable tag alone is not a reproducibility pin.
+          docker run --rm -v "$GITHUB_WORKSPACE:/build" -w /build \
+            -e CLASSIC_BUILD_IMAGE -e CLASSIC_BUILD_IMAGE_ID="$image_id" \
+            "$image_id" bash tools/classic/build.sh "$CPU" "output_files/classic-ci/$CPU"
+      - name: Keep build reports and only timing-gated RBFs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AmigaClassic-quartus-${{ matrix.cpu }}-${{ github.run_number }}
+          retention-days: 30
+          if-no-files-found: error
+          path: output_files/classic-ci/
+
+# No release, commit, push or deployment job. JTFRAME/Jotego and xM68K are
+# intentionally absent from the matrix: they are not buildable CPU targets.

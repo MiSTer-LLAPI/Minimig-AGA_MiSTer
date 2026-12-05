@@ -235,10 +235,18 @@ wire [15:0] joy2 = joy_ana_en ? {{12{1'b1}}, _joy2[6], 1'b1, _joy2[4], _joy2[5]}
 
 // input synchronization of external signals
 always @ (posedge clk) begin
+`ifdef AMIGA_CLASSIC
+    // Keep the edge history in the same 7 MHz enable domain as the
+    // quadrature counters below; a 28 MHz-only edge can otherwise be missed.
+    if (clk7_en) begin
+`endif
 	_sjoy1 <= joy_swap ? joy1 : joy2;
 	_djoy1 <= _sjoy1;
 	_sjoy2 <= joy_swap ? joy2 : joy1;
 	_djoy2 <= _sjoy2;
+`ifdef AMIGA_CLASSIC
+    end
+`endif
 end
 
 // port 1 automatic mouse/joystick switch
@@ -401,11 +409,22 @@ always @(posedge clk) begin
 	reg [4:0] cpu_cfg = 0;
 
 	if (reset) begin
+`ifdef AMIGA_CLASSIC
+		// Preserve the internal configuration protocol, but constrain hardware
+		// to a 68000 and OCS/ECS even if unsupported fields are received.
+		chipset_config <= t_chipset_config & 6'b001010;
+		cpu_cfg <= 5'd0;
+		memory_config[3:0] <= t_memory_config[3:0];
+		memory_config[5:4] <= t_memory_config[7] ? 2'd3 : t_memory_config[5:4];
+		memory_config[7] <= 1'b0;
+		ide_cfg <= t_ide_config & 6'b000111;
+`else
 		chipset_config <= t_chipset_config;
-		ide_cfg <= t_ide_config;
 		cpu_cfg <= {t_cpu_config[7:6], t_cpu_config[5], t_cpu_config[1:0]};
 		memory_config[5:0] <= t_memory_config[5:0];
 		memory_config[7] <= t_memory_config[7];
+		ide_cfg <= t_ide_config;
+`endif
 	end
 	
 	ide_config <= ide_cfg;
@@ -413,7 +432,11 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
+`ifdef AMIGA_CLASSIC
+	cache_config <= 3'd0;
+`else
 	cache_config <= t_cpu_config[4:2];
+`endif
 	memory_config[6] <= t_memory_config[6];
 end
 
@@ -505,7 +528,12 @@ always @(posedge clk) begin
 		if(host_ack) mrx <= 0;
 	end
 	
+`ifdef AMIGA_CLASSIC
+	// A500/A500 Plus/A600 use Kickstart ROM, not the A1000 writable ROM.
+	bootrom <= 1'b0;
+`else
 	bootrom <= bootrom_r;
+`endif
 end
 
 endmodule

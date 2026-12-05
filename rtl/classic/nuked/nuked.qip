@@ -1,0 +1,4 @@
+set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) 68k.v]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) ../nuked_adapter.sv]
+# The unmodified CPU loads these ROMs by basename with $readmemb.
+set_global_assignment -name SEARCH_PATH $::quartus(qip_path)

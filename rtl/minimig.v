@@ -327,6 +327,9 @@ module minimig
 	output [7:0]  a2065_mem_byteenable,
 	output        a2065_mem_write,
 	input         a2065_mem_waitrequest
+`ifdef AMIGA_CLASSIC
+	,input        classic_rtc_ena
+`endif
 );
 
 
@@ -477,7 +480,11 @@ wire  [4:0] floppy_config;		//floppy drives configuration (external settings, dr
 wire  [11:0] floppy_ext_drive; // external floppy drive config
 reg         floppy_disabled = 1'b0;
 wire  [5:0] chipset_config;
+`ifdef AMIGA_CLASSIC
+assign cdtv_mode = 1'b0;
+`else
 assign cdtv_mode = chipset_config[5];
+`endif
 wire  [5:0] ide_config;			//HDD & HDC config: bit #0 enables Gayle, bit #1 enables Master drive, bit #2 enables Slave drive
 
 //gayle stuff
@@ -1000,7 +1007,11 @@ end
 
 //-------------------------------------------------------------------------------------
 
+`ifdef AMIGA_CLASSIC
+wire [15:0] rtc_out = (classic_rtc_ena && sel_rtc && cpu_rd) ? {12'h000, rtc_reg[{cpu_address_out[5:2], 2'b00} +:4]} : 16'h0000;
+`else
 wire [15:0] rtc_out = (sel_rtc && cpu_rd) ? {12'h000, rtc_reg[{cpu_address_out[5:2], 2'b00} +:4]} : 16'h0000;
+`endif
 
 reg [63:0] rtc_reg;
 always @(posedge clk) begin
@@ -1023,6 +1034,39 @@ end
 // Toccata soundcard
 
 wire [15:0] toccata_out;
+wire [15:0] a2065_dout;
+wire        a2065_nrdy;
+
+`ifdef AMIGA_CLASSIC
+// Keep the integration port list stable while excluding these peripherals
+// from elaboration. Disabled devices cannot raise an interrupt or issue DMA.
+assign toccata_out = 16'd0;
+assign toccata_aud_left = 16'd0;
+assign toccata_aud_right = 16'd0;
+assign int6_toccata = 1'b0;
+assign a2065_dout = 16'd0;
+assign a2065_nrdy = 1'b0;
+assign a2065_int2_sync = 1'b0;
+assign a2065_mem_address = 29'd0;
+assign a2065_mem_burstcount = 8'd0;
+assign a2065_mem_read = 1'b0;
+assign a2065_mem_writedata = 64'd0;
+assign a2065_mem_byteenable = 8'd0;
+assign a2065_mem_write = 1'b0;
+assign cdtv_din = 16'd0;
+assign cdtv_selack = 1'b0;
+assign cdtv_uio_dout = 16'd0;
+assign cdtv_req = 1'b0;
+assign cdtv_irq_w = 1'b0;
+assign cdtv_dma_req = 1'b0;
+assign cdtv_dma_we = 1'b0;
+assign cdtv_dma_baddr = 32'd0;
+assign cdtv_dma_wbyte = 8'd0;
+assign cdtv_nvr_dirty = 1'b0;
+assign cdtv_card_dirty = 1'b0;
+assign cdtv_cdda_volume = 10'd0;
+assign cdtv_cdda_volume_valid = 1'b0;
+`else
 toccata #(
   .CLK_FREQUENCY(28_359_380)
 ) toccata_board (
@@ -1044,9 +1088,6 @@ toccata #(
 //-------------------------------------------------------------------------------------
 // A2065 Ethernet card. Everything the card needs is inside this module; the
 // core sees only the 68k bus, an interrupt, and one memory port.
-
-wire [15:0] a2065_dout;
-wire        a2065_nrdy;
 
 a2065 a2065_inst (
 	.clk_sys          (clk),
@@ -1187,6 +1228,7 @@ cdtv_nvram #(.ADDR_W(13)) cdtv_card_inst
 
 assign cdtv_din    = sel_cdtv_nvram ? cdtv_nvr_dout : sel_cdtv_card ? cdtv_card_dout : cdtv_bridge_dout;
 assign cdtv_selack = cdtv_bridge_selack | sel_cdtv_nvram | sel_cdtv_card;
+`endif
 //-------------------------------------------------------------------------------------
 
 //data multiplexer

@@ -1,3 +1,20 @@
+# Amiga Classic — experimental OCS/ECS core
+
+This branch develops **A500, A500 Plus and A600** with a core-owned menu,
+selectors and host adapters using the **official, unmodified Main MiSTer**.
+CPU targets currently include the FX68K reference and experimental Nuked;
+JTFRAME integration and public xM68K source remain pending. USER modes are
+USB, LLAPI 2P, native Amiga SNAC joystick and native Amiga SNAC mouse.
+
+See **[Amiga Classic scope, menu and build guide](AMIGA-CLASSIC.md)** and
+**[recorded validation and remaining gates](CLASSIC-VALIDATION.md)**.
+No hardware-tested RBF is supplied with this initial source implementation.
+
+The following documentation is preserved from the base project. Its AGA,
+accelerator and expansion feature list does **not** describe Amiga Classic.
+
+---
+
 # MiSTer-LLAPI experimental Amiga controller variants
 
 Six fixed controller variants retain the official MiSTer Main: LLAPI 2P, original Jotego SNAC DB15 2P, SNAC SNES 2P, Mega Drive DB9 1P, SNAC NES 2P and Saturn digital 1P. A separate Original-USER RBF preserves floppy and MT32-pi.

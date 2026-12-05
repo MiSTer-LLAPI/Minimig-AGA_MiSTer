@@ -135,8 +135,13 @@ assign ram_lwr = dbr ?  dbwe : cpu_lwr;
 // output full address to make mapping easier.
 wire kick_mirror_a8 = cpu_address_in[23:19] == 5'b1010_1 && !ar_on;
 wire kick_mirror_b0 = cpu_address_in[23:19] == 5'b1011_0;
+`ifdef AMIGA_CLASSIC
+wire kick_mirror_f0 = 1'b0;
+wire cdtv_card_win = 1'b0;
+`else
 wire kick_mirror_f0 = cdtv_mode && cpu_address_in[23:19] == 5'b1111_0;
 wire cdtv_card_win  = cdtv_mode && cpu_address_in[23:19] == 5'b1110_0 && !cpu_hlt;
+`endif
 wire [4:0] cpu_addr_hi_remap = kick_mirror_a8 ? 5'b1111_1 :
                                kick_mirror_b0 ? 5'b1110_0 :
                                kick_mirror_f0 ? 5'b1110_0 :
@@ -147,8 +152,12 @@ assign ram_address_out  = dbr ? {3'b000, dma_address_in[20:1]} : {cpu_addr_hi_re
 //--------------------------------------------------------------------------------------
 
 always @ (posedge clk) begin
+`ifdef AMIGA_CLASSIC
+	rom_readonly <= 1'b1;
+`else
 	if (reset) rom_readonly <= ~bootrom;
 	else if ((cpu_hwr || cpu_lwr) && (cpu_address_in[23:18]==6'b1111_10)) rom_readonly <= 1;
+`endif
 end
 
    
@@ -177,9 +186,17 @@ begin
 		sel_slow[0] = t_sel_slow[0];
 		sel_slow[1] = t_sel_slow[1];
 		sel_slow[2] = t_sel_slow[2];
+`ifdef AMIGA_CLASSIC
+		sel_kick    = (cpu_address_in[23:19]==5'b1111_1 && (cpu_rd || cpu_hlt)) || (cpu_rd && ovl && cpu_address_in[23:19]==5'b0000_0) || (cpu_rd && kick_mirror_a8);
+`else
 		sel_kick    = (cpu_address_in[23:19]==5'b1111_1 && (cpu_rd || cpu_hlt || (!rom_readonly && cpu_address_in[18])))  || (cpu_rd && ovl && cpu_address_in[23:19]==5'b0000_0) || (cpu_rd && kick_mirror_a8);
+`endif
 		sel_kick1mb = (cpu_address_in[23:19]==5'b1110_0 && ((cpu_rd && !cdtv_card_win) || cpu_hlt)) || (cpu_rd && kick_mirror_b0) || (cpu_rd && kick_mirror_f0);
+`ifdef AMIGA_CLASSIC
+		sel_kick256kmirror = 1'b0;
+`else
 		sel_kick256kmirror = cpu_address_in[23:19]==5'b1111_1 &&  cpu_rd && rom_readonly && !cpu_hlt && bootrom;
+`endif
 	end
 end
 
@@ -195,15 +212,24 @@ assign sel_reg   = cpu_address_in[23:16]==8'b1101_1111                    //chip
 assign sel_cia   = cpu_address_in[23:16]==8'hBF; // $BFxxxx
 assign sel_cia_a = sel_cia & ~cpu_address_in[12];
 assign sel_cia_b = sel_cia & ~cpu_address_in[13];
-assign sel_rtg   = cpu_address_in[23:16]==8'hB8; // $B8xxxxx
 assign sel_bank_1 = cpu_address_in[23:21]==3'b001;
 
+`ifdef AMIGA_CLASSIC
+assign sel_rtg = 1'b0;
+assign sel_toccata = 1'b0;
+assign sel_a2065 = 1'b0;
+assign sel_cdtv = 1'b0;
+assign sel_cdtv_nvram = 1'b0;
+assign sel_cdtv_card = 1'b0;
+`else
+assign sel_rtg   = cpu_address_in[23:16]==8'hB8; // $B8xxxxx
 assign sel_toccata = toccata_ena && cpu_address_in[23:16]==toccata_base; // Nominally $e9xxxx
 assign sel_a2065   = a2065_ena && cpu_address_in[23:16]==a2065_base;
 
 assign sel_cdtv       = cdtv_mode && cpu_address_in[23:16]==cdtv_base;
 assign sel_cdtv_nvram = cdtv_mode && cpu_address_in[23:15]==9'b1101_1100_1;
 assign sel_cdtv_card  = cdtv_card_win;
+`endif
 
 //data bus slow down
 assign dbs = cpu_address_in[23:21]==3'b000 || cpu_address_in[23:20]==4'b1100 || cpu_address_in[23:19]==5'b1101_0 || cpu_address_in[23:16]==8'b1101_1111;

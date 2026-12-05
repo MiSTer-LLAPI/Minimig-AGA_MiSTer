@@ -1,0 +1,49 @@
+# Amiga Classic: independent OCS/ECS project; one guest CPU per build.
+set classic_cpu fx68k
+if {[info exists ::env(AMIGA_CLASSIC_CPU)]} { set classic_cpu $::env(AMIGA_CLASSIC_CPU) }
+if {$classic_cpu eq "fx68k"} {
+ set_global_assignment -name QIP_FILE rtl/fx68k/fx68k.qip
+} elseif {$classic_cpu eq "nuked"} {
+ set_global_assignment -name VERILOG_MACRO "AMIGA_CLASSIC_NUKED=1"
+ set_global_assignment -name QIP_FILE rtl/classic/nuked/nuked.qip
+} else {
+ error "Unsupported Classic CPU: $classic_cpu. JTFRAME awaits phase integration; xM68K awaits public RTL."
+}
+set_global_assignment -name QIP_FILE rtl/ram.qip
+set_global_assignment -name QIP_FILE rtl/agnus.qip
+set_global_assignment -name QIP_FILE rtl/cia.qip
+set_global_assignment -name QIP_FILE rtl/gayle.qip
+set_global_assignment -name QIP_FILE rtl/paula.qip
+set_global_assignment -name QIP_FILE rtl/denise.qip
+set_global_assignment -name VERILOG_FILE rtl/MiSTerFloppyi2c.v
+set_global_assignment -name VERILOG_FILE rtl/MiSTerFloppyPLL.v
+set_global_assignment -name VERILOG_FILE rtl/MiSTerFloppyRAWIO.v
+set_global_assignment -name VERILOG_FILE rtl/MiSTerFloppySHUGART.v
+set_global_assignment -name VERILOG_FILE rtl/MiSTerFloppyFifo.v
+set_global_assignment -name VERILOG_FILE rtl/MiSTerFloppyVirtualFluxDrive.v
+set_global_assignment -name VERILOG_FILE rtl/gary.v
+set_global_assignment -name VERILOG_FILE rtl/chipdma_arb.v
+set_global_assignment -name VERILOG_FILE rtl/memory_router.v
+set_global_assignment -name VERILOG_FILE rtl/userio.v
+set_global_assignment -name VERILOG_FILE rtl/cart.v
+set_global_assignment -name VERILOG_FILE rtl/amiga_clk.v
+set_global_assignment -name VERILOG_FILE rtl/minimig_syscontrol.v
+set_global_assignment -name VERILOG_FILE rtl/minimig_sram_bridge.v
+set_global_assignment -name VERILOG_FILE rtl/minimig_m68k_bridge.v
+set_global_assignment -name VERILOG_FILE rtl/minimig_bankmapper.v
+set_global_assignment -name VERILOG_FILE rtl/minimig.v
+set_global_assignment -name SYSTEMVERILOG_FILE Minimig.sv
+
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/controllers/amiga_serial.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/controllers/llapi.sv
+set_global_assignment -name VERILOG_FILE rtl/controllers/joydb15.v
+set_global_assignment -name VERILOG_FILE rtl/classic/cpu_wrapper_classic.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/classic_profile.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/classic_host.sv
+set_global_assignment -name SDC_FILE AmigaClassic.sdc
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/classic_frontend.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/input/classic_input_bridge.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/input/classic_controllers.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/ide/classic_ide_host.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/floppy/classic_adf.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/classic/floppy/classic_mfm_sector.sv

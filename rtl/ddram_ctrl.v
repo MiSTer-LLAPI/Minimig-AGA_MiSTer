@@ -371,6 +371,20 @@ always @(posedge sysclk) begin
 	end
 end
 
+`ifdef AMIGA_CLASSIC
+// Classic has one DDR client: the backing memory for 24-bit Fast RAM.
+// No expansion-card or mechanical-sample client participates in this build.
+assign hs_address=ram_addr;
+assign hs_burstcount=ram_bcnt;
+assign hs_read=ram_rd;
+assign hs_write=ram_we;
+assign hs_writedata=ram_din;
+assign hs_byteenable=ram_be;
+assign ram_busy=hs_waitrequest;
+assign ram_dout_ready=DDRAM_DOUT_READY;
+assign mem2_readdatavalid=1'b0;
+assign q2_wait=1'b0;
+`else
 a2065_ddram_arbiter arbiter
 (
 	.clk             (sysclk),
@@ -406,6 +420,7 @@ a2065_ddram_arbiter arbiter
 	.s_write         (hs_write),
 	.s_waitrequest   (hs_waitrequest)
 );
+`endif
 
 ddram_hold hold
 (

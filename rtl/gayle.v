@@ -127,19 +127,34 @@ end
 
 assign ide_readdata = ide_address[4] ? ide1_readdata : ide0_readdata;
 assign led  = ide0_drq | ide1_drq;
+`ifdef AMIGA_CLASSIC
+// A600 has one ATA channel. A12 selects its control-register block (CS2),
+// not the second task-file channel provided by Minimig's 4xIDE extension.
+assign nrdy = sel_tfr & !addr[12] & !addr[4:2] & ide0_nodata;
+`else
 assign nrdy = sel_tfr & !addr[4:2] & (port_num ? ide1_nodata : ide0_nodata);
+`endif
 assign irq  = intreq & intena;
 
 reg longword_r;
 //always @(posedge clk) longword_r <= rd && longword && !addr[4:1];
 always @(posedge clk) begin
+`ifdef AMIGA_CLASSIC
+	longword_r <= 1'b0;
+`else
 	if (!(rd & sel_tfr)) longword_r <= 0;
 	else if (!addr[4:1]) longword_r <= longword;
+`endif
 end
 
+`ifdef AMIGA_CLASSIC
+wire port_num = 1'b0;
+wire io_32 = 1'b0;
+`else
 wire port_num = addr[12];
-wire data_wr  = wr_stb || ((addr[4:1] == 1) && wr);
 wire io_32    = (longword_r | longword) && rd;
+`endif
+wire data_wr  = wr_stb || ((addr[4:1] == 1) && wr);
 
 wire [31:0] ide0_data;
 wire [15:0] ide0_readdata;
@@ -151,7 +166,11 @@ ide ide0
 	.rst_n(~reset_stb),
 	.irq(ide0_intreq),
 
+`ifdef AMIGA_CLASSIC
+	.io_address({addr[12],addr[4:2]}),
+`else
 	.io_address({1'b0,addr[4:2]}),
+`endif
 	.io_read(rd & sel_tfr & ~port_num),
 	.io_write(data_wr & sel_tfr & ~port_num),
 	.io_readdata({ide0_data[23:16],ide0_data[31:24],ide0_data[7:0],ide0_data[15:8]}),
@@ -175,6 +194,14 @@ wire [31:0] ide1_data;
 wire [15:0] ide1_readdata;
 wire        ide1_intreq, ide1_drq, ide1_nodata;
 
+`ifdef AMIGA_CLASSIC
+assign ide_req[5:3] = 3'd0;
+assign ide1_data = 32'd0;
+assign ide1_readdata = 16'd0;
+assign ide1_intreq = 1'b0;
+assign ide1_drq = 1'b0;
+assign ide1_nodata = 1'b0;
+`else
 ide ide1
 (
 	.clk(clk),
@@ -200,6 +227,7 @@ ide ide1
 	.mgmt_read(ide_read & ide_address[4]),
 	.mgmt_readdata(ide1_readdata)
 );
+`endif
 
 wire   intreq  = ide0_intreq | ide1_intreq;
 wire   gayleid = ~gayleid_cnt[1] | gayleid_cnt[0];

@@ -19,6 +19,7 @@ assign HDMI_BLACKOUT = 0;
 assign HDMI_BOB_DEINT = 0;
 
 `include "build_id.v" 
+`ifndef AMIGA_CLASSIC
 localparam CONF_STR = {
 	"Minimig;UART115200:230400,MIDI;",
 	"J,Red(Fire),Blue,Yellow,Green,RT,LT,Pause;",
@@ -40,6 +41,7 @@ localparam CONF_STR = {
 	"MT32-pi: Unknown mode;",
 	"V,v",`BUILD_DATE
 };
+`endif
 
 wire [15:0] JOY0;
 wire [15:0] JOY1;
@@ -71,6 +73,23 @@ wire  [7:0] uart_mode;
 
 reg [2:0] mister_floppy_status;
 
+`ifdef AMIGA_CLASSIC
+wire classic_rom_loaded,classic_rom_error,classic_rtc_ena;
+classic_frontend frontend(
+ .clk_sys(clk_sys),.clk50(CLK_50M),.reset(reset_d),
+ .vblank(vblank),.osd_active(OSD_STATUS),.HPS_BUS({HPS_BUS[45:42],ce_pix,HPS_BUS[40:0]}),.gamma_bus(gamma_bus),
+ .user_in(USER_IN),.user_out(USER_OUT),.status(status),.buttons(buttons),
+ .forced_scandoubler(forced_scandoubler),.uart_mode(uart_mode),.rtc(RTC),
+ .joy0(JOY0),.joy1(JOY1),.joy2(JOY2),.joy3(JOY3),.joya0(JOYA0),.joya1(JOYA1),
+ .mouse_buttons(mouse_buttons),.kbd_mouse_data(kbd_mouse_data),.kbd_mouse_type(kbd_mouse_type),
+ .kbd_mouse_level(kbd_mouse_level),.osd_request(serial_osd),
+ .io_uio(io_uio),.io_fpga(io_fpga),.io_strobe(io_strobe),.io_din(io_din),
+ .fpga_dout(fpga_dout),.io_wait(io_wait),
+ .ide_req(ide_c_req),.ide_din(ide_c_readdata),.ide_dout(ide_dout),
+ .ide_addr(ide_addr),.ide_rd(ide_rd),.ide_wr(ide_wr),
+ .rom_loaded(classic_rom_loaded),.rom_error(classic_rom_error),.rtc_enable(classic_rtc_ena)
+);
+`else
 hps_io #(.CONF_STR(CONF_STR), .CONF_STR_BRAM(0)) hps_io
 (
 	.clk_sys(clk_sys),
@@ -100,6 +119,7 @@ hps_io #(.CONF_STR(CONF_STR), .CONF_STR_BRAM(0)) hps_io
 
 	.EXT_BUS(EXT_BUS)
 );
+`endif
 
 wire [15:0] ide_din;
 wire [15:0] ide_dout;
@@ -150,12 +170,21 @@ wire        arb_chip_dma;
 wire [15:0] arb_chip_wr;
 
 wire [35:0] EXT_BUS;
+`ifndef AMIGA_CLASSIC
 hps_ext hps_ext(.*, .ide_req(ide_fast ? ide_f_req : ide_c_req),  .ide_din(ide_fast ? ide_f_readdata : ide_c_readdata));
+`else
+assign sset=1'b0;
+assign shbl_l=0;assign shbl_r=0;assign svbl_t=0;assign svbl_b=0;
+`endif
 
 assign LED_POWER[1] = 1;
 assign LED_DISK     = {1'b0, ide_fast ? ide_f_led : ide_c_led};
 
+`ifdef AMIGA_CLASSIC
+assign VGA_SCALER   = 1'b0;
+`else
 assign VGA_SCALER   = FB_EN;
+`endif
 
 wire clk_114;
 wire clk_sys;
@@ -264,6 +293,11 @@ amiga_clk amiga_clk
 );
 
 
+`ifdef AMIGA_CLASSIC
+wire cartridge_enabled = 1'b0;
+`else
+wire cartridge_enabled = status[55];
+`endif
 wire cpu_type = cpucfg[1];
 reg  cpu_ph1;
 reg  cpu_ph2;
@@ -353,12 +387,29 @@ wire [31:0] cdtv_dma_baddr;
 wire  [7:0] cdtv_dma_wbyte;
 wire        cdtv_dma_ack;
 
+`ifdef AMIGA_CLASSIC_NUKED
+// Nuked resolves the 68000's internal logic on every fast clock. Its CLK_n
+// pin is the next CLK level. Inverting c3 aligns its edges with the existing
+// FX68K PH1/PH2 phases and lets the bridge latch read data at !c1 && c3
+// before the CPU samples it. c1 alone would sample the preceding bus word.
+// This clock keeps running throughout CPU reset.
+reg nuked_clk_7=0;
+always @(posedge clk_114) nuked_clk_7<=~c3;
+`endif
+
 cpu_wrapper cpu_wrapper
 (
-	.reset        (cpu_rst         ),
+	`ifdef AMIGA_CLASSIC
+ .reset        (cpu_rst & classic_rom_loaded),
+`else
+ .reset        (cpu_rst         ),
+`endif
 	.reset_out    (cpu_nrst_out    ),
 
 	.clk          (clk_sys         ),
+`ifdef AMIGA_CLASSIC_NUKED
+ .clk_fast(clk_114),.clk_7(nuked_clk_7),.clk_7_next(~c3),
+`endif
 	.ph1          (cpu_ph1         ),
 	.ph2          (cpu_ph2         ),
 
@@ -401,7 +452,7 @@ cpu_wrapper cpu_wrapper
 	.cdtv_din     (cdtv_din_w      ),
 	.cdtv_selack  (cdtv_selack_w   ),
 
-	.ar_on        (status[55]      ),
+	.ar_on        (cartridge_enabled),
 	.ar_fetch     (ar_fetch        ),
 
 	.ramsel       (ram_sel         ),
@@ -630,6 +681,21 @@ wire        mem2_readdatavalid, mem2_waitrequest;
 wire [28:0] dsnd_addr;
 wire        dsnd_rd, dsnd_busy, dsnd_ready;
 
+`ifdef AMIGA_CLASSIC
+// The legacy second DDR client is idle in Classic: drive-sample signals
+// are tied off below, and no emulated Ethernet card is instantiated.
+assign mem2_address = dsnd_addr;
+assign mem2_burstcount = 8'd1;
+assign mem2_read = dsnd_rd;
+assign mem2_writedata = 64'd0;
+assign mem2_byteenable = 8'hff;
+assign mem2_write = 1'b0;
+assign dsnd_ready = mem2_readdatavalid;
+assign dsnd_busy = mem2_waitrequest;
+assign a2065_mem_readdata = 64'd0;
+assign a2065_mem_readdatavalid = 1'b0;
+assign a2065_mem_waitrequest = 1'b0;
+`else
 a2065_ddram_arbiter dsnd_arb
 (
 	.clk             (clk_114),
@@ -665,6 +731,7 @@ a2065_ddram_arbiter dsnd_arb
 	.s_write         (mem2_write),
 	.s_waitrequest   (mem2_waitrequest)
 );
+`endif
 
 wire [15:0] fastchip_dout;
 wire        fastchip_sel;
@@ -682,6 +749,27 @@ wire        akiko_f_irq;
 wire  [5:0] ide_f_req;
 wire [15:0] ide_f_readdata;
 
+`ifdef AMIGA_CLASSIC
+// The 68020-only peripheral block is absent from the Classic source set.
+assign fastchip_dout = 16'd0;
+assign fastchip_selack = 1'b0;
+assign fastchip_ready = 1'b0;
+assign ide_f_irq = 1'b0;
+assign ide_f_req = 6'd0;
+assign ide_f_readdata = 16'd0;
+assign ide_f_led = 1'b0;
+assign akiko_f_irq = 1'b0;
+assign akiko_dma_req = 1'b0;
+assign akiko_dma_we = 1'b0;
+assign akiko_dma_baddr = 24'd0;
+assign akiko_dma_wbyte = 8'd0;
+assign akiko_dma_arm = 1'b0;
+assign akiko_din = 16'd0;
+assign akiko_req = 1'b0;
+assign akiko_sec_req = 1'b0;
+assign akiko_rx_busy = 1'b0;
+assign akiko_nvr_dirty = 1'b0;
+`else
 // fastchip is working on CPU clock.
 // Only high performance 68020 devices are inside
 fastchip fastchip
@@ -750,6 +838,7 @@ fastchip fastchip
 	.akiko_uio_rx_busy   (akiko_rx_busy   ),
 	.akiko_uio_nvr_dirty (akiko_nvr_dirty )
 );
+`endif
 
 
 ////////////////////////////  UART  //////////////////////////////////// 
@@ -803,11 +892,19 @@ wire  [8:0] drive_snd;
 wire [6:0]  IndirectUserOutmt32;
 wire [6:0]  IndirectUserOutFlop;
 wire        user_port_mode;
+`ifdef AMIGA_CLASSIC
+localparam SERIAL_MODE=1; // USER is exclusively owned by classic_frontend.
+`else
 localparam SERIAL_MODE=`AMIGA_SERIAL_MODE;
+`endif
 wire [15:0] SERIAL_JOY0,SERIAL_JOY1;
 wire [6:0] serial_out;
 wire serial_osd;
 wire [6:0] legacy_user_in=SERIAL_MODE==0 ? USER_IN : 7'h7f;
+`ifdef AMIGA_CLASSIC
+assign SERIAL_JOY0=JOY0;
+assign SERIAL_JOY1=JOY1;
+`else
 generate if(SERIAL_MODE==0) begin: original_user_port
  assign USER_OUT=user_port_mode ? IndirectUserOutFlop : IndirectUserOutmt32;
  assign SERIAL_JOY0=JOY0; assign SERIAL_JOY1=JOY1; assign serial_osd=0;
@@ -818,6 +915,7 @@ end else begin: controller_user_port
   .usb1(JOY0),.usb2(JOY1),.joy1(SERIAL_JOY0),.joy2(SERIAL_JOY1),.osd_request(serial_osd));
  assign USER_OUT=serial_out;
 end endgenerate
+`endif
 
 
 minimig minimig
@@ -838,7 +936,7 @@ minimig minimig
 	._cpu_reset   (cpu_rst          ), // M68K reset
 	._cpu_reset_in(cpu_nrst_out     ), // M68K reset out
 	.nmi_addr     (cpu_nmi_addr     ), // M68K NMI address
-	.cart_ar      (status[55]       ), // the cartridge: the Action Replay (Main's ext_cfg bit 23)
+	.cart_ar      (cartridge_enabled), // the cartridge: the Action Replay (Main's ext_cfg bit 23)
 	.ar_fetch     (ar_fetch         ),
 
 	//sram pins
@@ -996,6 +1094,9 @@ minimig minimig
 	.user_port_mode 		(user_port_mode),
 	.mister_floppy_status	(mister_floppy_status),
 	.drive_snd    			(drive_snd)
+`ifdef AMIGA_CLASSIC
+ , .classic_rtc_ena(classic_rtc_ena)
+`endif
 );
 
 // power led control
@@ -1010,7 +1111,9 @@ end
 
 assign LED_POWER[0] = pwr_led | ~led_dim;
 
+`ifdef MISTER_FB
 assign FB_FORCE_BLANK = 0;
+`endif
 
 reg ce_out = 0;
 always @(posedge CLK_VIDEO) begin
@@ -1081,6 +1184,10 @@ video_freak video_freak
 	.SCALE(status[45:43])
 );
 
+`ifdef AMIGA_CLASSIC
+assign VIDEO_ARX=arx;
+assign VIDEO_ARY=ary;
+`else
 reg [11:0] fb_arx, fb_ary;
 always @(posedge CLK_VIDEO) begin
 	reg [11:0] x, y, x1, y1;
@@ -1110,6 +1217,8 @@ end
 
 assign VIDEO_ARX = FB_EN ? {status[46], fb_arx} : arx;
 assign VIDEO_ARY = FB_EN ? {status[46], fb_ary} : ary;
+
+`endif
 
 wire [2:0] sl = fx ? fx - 1'd1 : 3'd0;
 assign VGA_SL = sl[1:0];
@@ -1286,6 +1395,13 @@ wire mt32_available;
 wire mt32_use  = mt32_available & ~mt32_disable;
 wire mt32_mute = mt32_available &  mt32_disable;
 
+`ifdef AMIGA_CLASSIC
+assign mt32_i2s_r=0;assign mt32_i2s_l=0;
+assign mt32_mode=0;assign mt32_rom=0;assign mt32_sf=0;
+assign mt32_newmode=0;assign mt32_available=0;
+assign mt32_lcd_en=0;assign mt32_lcd_pix=0;assign mt32_lcd_update=0;
+assign midi_rx=1'b1;assign IndirectUserOutmt32=7'h7f;
+`else
 mt32pi mt32pi
 (
 	.*,
@@ -1296,6 +1412,7 @@ mt32pi mt32pi
 	.reset(mt32_reset),
 	.midi_tx(midi_tx | mt32_mute)
 );
+`endif
 
 wire  [4:0] mt32_cfg = (mt32_mode == 'hA2) ? {mt32_sf[2:0],  2'b10} :
                        (mt32_mode == 'hA1) ? {mt32_rom[1:0], 2'b01} : 5'd0;
@@ -1351,10 +1468,17 @@ end
 /* ------------------------------------------------------------------------------ */
 
 wire flt_en    = ~status[48] ? pwr_led : status[47];
+`ifdef AMIGA_CLASSIC
+wire aud_1200  = 1'b0;
+`else
 wire aud_1200  = status[49];
+`endif
 wire paula_pwm = status[50];
 
 wire [15:0] dsnd_l, dsnd_r;
+`ifdef AMIGA_CLASSIC
+assign dsnd_l=0;assign dsnd_r=0;assign dsnd_addr=0;assign dsnd_rd=0;
+`else
 drive_sounds drive_sounds
 (
 	.clk(clk_114),
@@ -1369,6 +1493,7 @@ drive_sounds drive_sounds
 	.ddr_dout(DDRAM_DOUT),
 	.ddr_dout_ready(dsnd_ready)
 );
+`endif
 
 wire [15:0] paula_smp_l = (paula_pwm ? {ldata_okk[8:0], 7'b0} : {ldata[14:0], 1'b0});
 wire [15:0] paula_smp_r = (paula_pwm ? {rdata_okk[8:0], 7'b0} : {rdata[14:0], 1'b0});
@@ -1437,6 +1562,11 @@ wire  [15:0] cdda_dout;
 wire         cdda_req;
 wire         cdda_wr;
 
+`ifdef AMIGA_CLASSIC
+assign cdda_l = 16'd0;
+assign cdda_r = 16'd0;
+assign cdda_req = 1'b0;
+`else
 cdda #(28375160) cdda
 (
 	.CLK(clk_sys),
@@ -1447,6 +1577,7 @@ cdda #(28375160) cdda
 	.AUDIO_L(cdda_l),
 	.AUDIO_R(cdda_r)
 );
+`endif
 
 wire [10:0] cdda_gain = (cdtv_mode && cdtv_cdda_volume_valid) ? {1'b0, cdtv_cdda_volume} : 11'd1023;
 
