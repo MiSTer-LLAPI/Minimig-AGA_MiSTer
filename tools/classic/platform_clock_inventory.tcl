@@ -154,6 +154,205 @@ proc ::classic_platform_clocks::export_loaded_constraints {directory} {
     }
 }
 
+# Parse the flat write_sdc -expand representation as DATA, never Tcl code.
+# This deliberately supports only the seven command families observed in the
+# real 17.0.2 export. Other commands, nested expressions and changed escaping
+# require review. In particular, do not source/eval/subst this exported file.
+proc ::classic_platform_clocks::group_outside_literals {command} {
+    set outside ""
+    set depth 0
+    set length [string length $command]
+    for {set at 0} {$at < $length} {incr at} {
+        set char [string index $command $at]
+        if {$char eq "\\"} { error "Unsupported escaped SDC literal" }
+        if {$char eq "\{"} {
+            if {$depth == 0 && $at > 0 && ![string is space [string index $command [expr {$at-1}]]]} {
+                error "Concatenated SDC literal is unsupported"
+            }
+            incr depth
+        } elseif {$char eq "\}"} {
+            incr depth -1
+            if {$depth < 0} { error "Unbalanced SDC literal" }
+            if {$depth == 0} {
+                if {$at+1 < $length && ![string is space [string index $command [expr {$at+1}]]] &&
+                    [string index $command [expr {$at+1}]] ne "\]"} {
+                    error "Concatenated SDC literal is unsupported"
+                }
+                append outside " "
+            }
+        } elseif {$depth == 0} {
+            append outside $char
+        }
+    }
+    if {$depth} { error "Unbalanced SDC literal" }
+    return $outside
+}
+
+proc ::classic_platform_clocks::group_commands {contents} {
+    set allowed {create_clock create_generated_clock set_clock_groups \
+        set_clock_uncertainty set_false_path set_multicycle_path set_time_format}
+    set commands {}
+    set pending ""
+    set start 0
+    set line_number 0
+    set grouping_started 0
+    foreach line [split $contents "\n"] {
+        incr line_number
+        set line [string trimright $line "\r"]
+        if {$pending eq "" && ([string trim $line] eq "" ||
+            [string index [string trimleft $line] 0] eq "#")} {
+            if {[regexp {\\$} $line]} { error "Unsupported continued SDC comment" }
+            continue
+        }
+        if {$pending eq ""} { set start $line_number }
+        append pending $line
+        if {[regexp {\\$} $line]} { append pending "\n"; continue }
+        set original $pending
+        set pending ""
+        regsub -all {\\\r?\n[ \t]*} $original { } command
+        set command [string trim $command]
+        if {![info complete $command] || [regexp {[\r\n]} $command]} {
+            error "Unsupported multiline/unbalanced SDC command at line $start"
+        }
+        if {![regexp {^([a-z_]+)(?:[ \t]|$)} $command -> operation] ||
+            [lsearch -exact $allowed $operation] < 0} {
+            error "Unsupported command in loaded SDC at line $start"
+        }
+        # Remove braced literal words, then permit only non-nested
+        # collection-query substitutions. No remaining Tcl action can hide
+        # in a non-group command which this collector otherwise skips.
+        set outside [group_outside_literals $command]
+        if {[regexp {[{}\\"$;]} $outside]} {
+            error "Dynamic/escaped loaded SDC argument at line $start"
+        }
+        regsub -all {\[(get_clocks|get_keepers|get_ports|get_pins|get_registers|get_cells|get_nets)([ \t][^][]*)?\]} $outside {} outside
+        if {[regexp {[\[\]]} $outside]} {
+            error "Unsupported loaded SDC substitution at line $start"
+        }
+        if {$operation eq "create_clock" || $operation eq "create_generated_clock"} {
+            if {$grouping_started} { error "Clock definition after exported clock groups" }
+        }
+        if {$operation ne "set_clock_groups"} { continue }
+        set grouping_started 1
+        set rest [string trim [string range $command [string length $operation] end]]
+        set mode ""
+        set groups {}
+        while {$rest ne ""} {
+            if {[regexp {^-(exclusive|logically_exclusive|physically_exclusive|asynchronous)([ \t]+|$)} $rest token relationship]} {
+                if {$mode ne ""} { error "Repeated clock-group relationship" }
+                set mode -$relationship
+            } elseif {[regexp {^-group[ \t]+\[get_clocks[ \t]+(-nowarn[ \t]+)?\{([^{}\\]*)\}[ \t]*\]([ \t]+|$)} $rest token nowarn patterns]} {
+                # lrange parses a Tcl LIST; it performs no substitutions.
+                # The actual get_clocks call below receives the original
+                # literal list, so matching remains the tool's responsibility.
+                if {[regexp {[$;\\{}"]} $patterns]} { error "Unsupported literal clock patterns" }
+                set items [lrange $patterns 0 end]
+                if {![llength $items]} { error "Empty literal clock-group query" }
+                foreach pattern $items {
+                    if {$pattern eq "" || [string index $pattern 0] eq "-"} {
+                        error "Invalid clock-group pattern"
+                    }
+                }
+                lappend groups [dict create patterns $patterns nowarn [expr {$nowarn ne ""}]]
+            } else {
+                error "Unsupported clock-group grammar at line $start"
+            }
+            set rest [string trimleft [string range $rest [string length $token] end]]
+        }
+        if {$mode eq "" || [llength $groups] < 2} {
+            error "Clock-group evidence requires a mode and at least two explicit groups"
+        }
+        lappend commands [dict create first_line $start last_line $line_number \
+            original $original mode $mode groups $groups]
+    }
+    if {$pending ne ""} { error "Truncated continued SDC command" }
+    if {![llength $commands]} { error "No clock-group commands in loaded SDC" }
+    return $commands
+}
+
+proc ::classic_platform_clocks::group_hex {value} {
+    binary scan [encoding convertto utf-8 $value] H* result
+    return $result
+}
+
+# Resolve ONLY get_clocks queries from the current exported constraints in
+# this same timing netlist. Export the original command and patterns, all
+# actual clock IDs/names and complete memberships for independent checking.
+# Exclusivity is not inferred from names, report_clock_transfers, or a match
+# performed by a replacement glob implementation outside TimeQuest.
+proc ::classic_platform_clocks::export_clock_groups {directory} {
+    set completion [file join $directory platform-clock-groups-complete.tsv]
+    file delete -force $completion
+    set snapshot [file join $directory platform-clock-loaded-expanded.sdc]
+    set channel [open $snapshot r]
+    set contents [read $channel]
+    close $channel
+    set commands [group_commands $contents]
+    set digest [lindex [exec sha256sum -- $snapshot] 0]
+    if {![regexp {^[0-9a-f]{64}$} $digest]} { error "Invalid loaded SDC SHA256" }
+    open_report $directory group-commands {command_id first_line last_line mode group_count command_utf8_hex}
+    open_report $directory group-queries {command_id group_index query_nowarn patterns_utf8_hex clock_count}
+    open_report $directory group-members {command_id group_index clock_id clock_name}
+    open_report $directory group-catalog {clock_id clock_name}
+    set catalog {}
+    set catalog_names {}
+    foreach_in_collection clock [get_clocks *] {
+        set name [get_clock_info -name $clock]
+        if {$name eq "" || [dict exists $catalog $clock] || [dict exists $catalog_names $name]} {
+            error "Duplicate/empty clock in group-resolution catalog"
+        }
+        dict set catalog $clock $name
+        dict set catalog_names $name $clock
+        row group-catalog [list $clock $name]
+    }
+    if {![dict size $catalog]} { error "No measured clocks for group resolution" }
+    set command_id 0
+    set query_count 0
+    set member_count 0
+    foreach command $commands {
+        incr command_id
+        set groups [dict get $command groups]
+        row group-commands [list $command_id [dict get $command first_line] \
+            [dict get $command last_line] [dict get $command mode] [llength $groups] \
+            [group_hex [dict get $command original]]]
+        set group_index 0
+        set membership {}
+        foreach group $groups {
+            incr group_index
+            incr query_count
+            set patterns [dict get $group patterns]
+            set nowarn [dict get $group nowarn]
+            if {$nowarn} { set clocks [get_clocks -nowarn $patterns] } \
+            else { set clocks [get_clocks $patterns] }
+            set count 0
+            foreach_in_collection clock $clocks {
+                set name [get_clock_info -name $clock]
+                if {![dict exists $catalog $clock] || [dict get $catalog $clock] ne $name} {
+                    error "Clock-group query returned an unknown clock ID/name"
+                }
+                if {[dict exists $membership $clock]} {
+                    error "Clock appears more than once in exported grouping $command_id"
+                }
+                dict set membership $clock $group_index
+                incr count
+                incr member_count
+                row group-members [list $command_id $group_index $clock $name]
+            }
+            row group-queries [list $command_id $group_index $nowarn [group_hex $patterns] $count]
+            if {!$count} { error "Exported clock group $command_id/$group_index matched no clocks" }
+        }
+    }
+    set channel [open $completion w]
+    foreach {key value} [list schema 1 status complete \
+        source platform-clock-loaded-expanded.sdc source_sha256 $digest \
+        resolution get_clocks_in_same_updated_timing_netlist \
+        commands $command_id queries $query_count members $member_count clocks [dict size $catalog] \
+        constraints_reexecuted 0] {
+        puts $channel "$key\t$value"
+    }
+    close $channel
+}
+
 proc ::classic_platform_clocks::parse_checks {path} {
     set channel [open $path r]
     set contents [read $channel]
@@ -281,6 +480,26 @@ proc ::classic_platform_clocks::target_names {node} {
     return {}
 }
 
+# The 17.0.2 pin walk exposed a repeated incoming edge ID. Do not assume the
+# API's category lists are disjoint: retain every observed category, but
+# traverse each actual edge once. A duplicate within one list is still an error.
+proc ::classic_platform_clocks::incoming_edges {node kinds} {
+    set memberships {}
+    foreach kind $kinds {
+        set seen {}
+        foreach edge [get_node_info -${kind}_edges $node] {
+            if {[dict exists $seen $edge]} { error "Duplicate edge within $kind list for $node: $edge" }
+            dict set seen $edge 1
+            dict lappend memberships $edge $kind
+        }
+    }
+    set result {}
+    dict for {edge categories} $memberships {
+        lappend result [list [join $categories {,}] $edge]
+    }
+    return $result
+}
+
 # Walk only the starting register's CLOCK edges. At intervening non-register
 # nodes retain every incoming edge kind: dropping a mux control/data arc by
 # its name would hide evidence. Stop at actual generated/base-clock targets,
@@ -323,14 +542,7 @@ proc ::classic_platform_clocks::clock_roots {owner route start {through ""}} {
             set reason non_clock_keeper
         } else {
             set kinds [expr {$key eq $start_key && $kind eq "reg" ? [list clock] : [list clock synch asynch]}]
-            set edge_seen {}
-            foreach edge_kind $kinds {
-                foreach edge [get_node_info -${edge_kind}_edges $node] {
-                    if {[dict exists $edge_seen $edge]} { error "Duplicate incoming edge for $owner/$route: $edge" }
-                    dict set edge_seen $edge 1
-                    lappend edges [list $edge_kind $edge]
-                }
-            }
+            set edges [incoming_edges $node $kinds]
             if {![llength $edges]} { set reason no_incoming_edges }
         }
         if {$reason ne ""} {
@@ -469,6 +681,86 @@ proc ::classic_platform_clocks::hps_clock_pins {cells} {
             [llength [dict get $walked names]] [dict get $walked unmapped]]
         # Preserve unexpected/empty roots for review. In particular, do not
         # infer an expected root from the HDL name, or accept a port here.
+    }
+}
+
+# Inspect the three observed clockless rd_data_0 launch models and nearby
+# bits without assuming that either the launch clock or hard-IP timing is
+# covered. Export all direct incoming sources, not just the known FF names,
+# and trace fabric consumers' clock inputs separately from the data paths.
+proc ::classic_platform_clocks::hps_read_data_pins {directory cells} {
+    open_report $directory hps-read-data-pins {cell_id cell_name pin_id pin_name suffix is_input is_output is_clock_pin incoming_edges direct_sources fanout_endpoints} platform
+    open_report $directory hps-read-data-sources {pin_id pin_name edge_kinds edge_id source_id source_name source_type source_cell_id source_cell_name source_wysiwyg_type source_pin_suffix destination_id destination_name destination_type destination_cell_id destination_cell_name destination_wysiwyg_type destination_pin_suffix} platform
+    open_report $directory hps-read-data-source-clocks {pin_id pin_name source_id source_name source_type clock_edges walk_scope returned_roots clock_count unmapped_roots} platform
+    open_report $directory hps-read-data-fanouts {pin_id pin_name endpoint_id endpoint_name endpoint_type endpoint_cell_id endpoint_cell_name endpoint_wysiwyg_type endpoint_pin_suffix clock_edges walk_scope returned_roots clock_count unmapped_roots} platform
+    if {[llength $cells] != 1} { error "Expected one F2SDRAM cell for read-data evidence" }
+    set cell [lindex $cells 0]
+    set data [cell_data $cell]
+    if {[dict get $data type] ne "cyclonev_hps_interface_fpga2sdram"} {
+        error "Unexpected fitted atom for F2SDRAM read-data evidence"
+    }
+    set index {}
+    foreach_in_collection pin [get_cell_info -pins $cell] {
+        dict lappend index [get_pin_info -suffix $pin] $pin
+    }
+    foreach bit {5 6 7 17 18 19 20} {
+        set suffix [format {rd_data_0[%d]} $bit]
+        if {![dict exists $index $suffix] || [llength [dict get $index $suffix]] != 1} {
+            error "Missing/ambiguous F2SDRAM read-data output: $suffix"
+        }
+        set pin [lindex [dict get $index $suffix] 0]
+        set name [get_pin_info -name $pin]
+        set input [get_pin_info -is_in_pin $pin]
+        set output [get_pin_info -is_out_pin $pin]
+        set clock_pin [get_pin_info -is_clock_pin $pin]
+        if {[get_pin_info -parent_cell $pin] ne $cell || $input || !$output} {
+            error "F2SDRAM read-data pin has unexpected host/direction: $name"
+        }
+        set sources {}
+        set incoming [incoming_edges $pin {clock synch asynch}]
+        foreach item $incoming {
+            lassign $item categories edge
+            set src [get_edge_info -src $edge]
+            set dst [get_edge_info -dst $edge]
+            if {[node_key $dst] ne [node_key $pin]} { error "Wrong read-data input-edge destination: $edge" }
+            row hps-read-data-sources [concat [list $pin $name $categories $edge] \
+                [edge_endpoint $src] [edge_endpoint $dst]]
+            dict set sources [node_key $src] $src
+        }
+        dict for {key source} $sources {
+            set source_name [get_node_info -name $source]
+            set source_type [get_node_info -type $source]
+            set clock_edges [llength [get_node_info -clock_edges $source]]
+            set scope [expr {$source_type eq "reg" ? "register_clock_edges" : "incoming_graph"}]
+            set walked [clock_roots "$name <- $source_name" hps_read_data_source $source]
+            row hps-read-data-source-clocks [list $pin $name $source $source_name $source_type \
+                $clock_edges $scope [llength [dict get $walked keys]] \
+                [llength [dict get $walked names]] [dict get $walked unmapped]]
+        }
+        set endpoints {}
+        foreach_in_collection endpoint [get_fanouts [singleton_pin $pin $name]] {
+            dict set endpoints [node_key $endpoint] $endpoint
+        }
+        dict for {key endpoint} $endpoints {
+            set type [get_node_info -type $endpoint]
+            set clock_edges [llength [get_node_info -clock_edges $endpoint]]
+            set scope not_a_register
+            set root_count 0
+            set clock_count 0
+            set unmapped 0
+            if {$type eq "reg"} {
+                set scope register_clock_edges
+                set endpoint_name [get_node_info -name $endpoint]
+                set walked [clock_roots "$name -> $endpoint_name" hps_read_data_consumer $endpoint]
+                set root_count [llength [dict get $walked keys]]
+                set clock_count [llength [dict get $walked names]]
+                set unmapped [dict get $walked unmapped]
+            }
+            row hps-read-data-fanouts [concat [list $pin $name] [edge_endpoint $endpoint] \
+                [list $clock_edges $scope $root_count $clock_count $unmapped]]
+        }
+        row hps-read-data-pins [list $cell [dict get $data name] $pin $name $suffix \
+            $input $output $clock_pin [llength $incoming] [dict size $sources] [dict size $endpoints]]
     }
 }
 
@@ -614,6 +906,9 @@ proc ::classic_platform_clocks::collect {directory} {
     export_fanin_help $directory
     export_node_help $directory
     export_loaded_constraints $directory
+    if {[catch {export_clock_groups $directory} message]} {
+        unproved clock_groups "Loaded clock-group resolution failed: $message"
+    }
     set issues [parse_checks [file join $directory clock-checks.rpt]]
 
     set reg_index {}
@@ -652,7 +947,14 @@ proc ::classic_platform_clocks::collect {directory} {
         }
         if {$name eq "sysmem|fpga_interfaces|f2sdram"} { lappend f2sdram_cells $cell }
     }
-    hps_clock_pins $f2sdram_cells
+    # Keep both boundary observations if one encounters an unexpected API
+    # result. Either failure still prevents the overall completion marker.
+    if {[catch {hps_clock_pins $f2sdram_cells} message]} {
+        unproved hps_clock_pins "HPS clock-pin export failed: $message"
+    }
+    if {[catch {hps_read_data_pins $directory $f2sdram_cells} message]} {
+        unproved hps_read_data_pins "HPS read-data export failed: $message"
+    }
     set mux_data {}
     foreach mux {hdmi_clk_sw vga_clk_sw} {
         if {![dict exists $mux_index $mux] || [llength [dict get $mux_index $mux]] != 1} {
