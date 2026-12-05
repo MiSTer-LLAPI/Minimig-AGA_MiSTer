@@ -45,6 +45,48 @@ proc classic_sdram_node_identity {node} {
     return [dict create key [list $type $name] signature $signature fields $fields]
 }
 
+# Path clocks and get_clocks collections use different ID spellings in real
+# 17.0.2 (clock_N and clk_N). Join only through the properties returned by the
+# API, including the actual target nodes. Selected clock names must still be
+# unique; no ID prefix is rewritten and no constraint is applied here.
+proc classic_sdram_clock_identity {clock context clocks_file targets_file} {
+    set properties {}
+    foreach property {name period waveform master_clock multiply_by divide_by} {
+        lappend properties [get_clock_info -$property $clock]
+    }
+    set targets {}
+    foreach_in_collection target [get_clock_info -targets $clock] {
+        lappend targets $target
+    }
+    set fields [concat $context [list $clock] $properties [list [llength $targets]]]
+    foreach field $fields {
+        if {[regexp {[\t\r\n]} $field]} { error "Invalid SDRAM clock TSV field" }
+    }
+    # Keep the clock properties even if target identity or a later comparison
+    # fails. Each target is likewise exported before checking its uniqueness.
+    puts $clocks_file [join $fields "\t"]
+    set target_identities {}
+    foreach target $targets {
+        set identity [classic_sdram_node_identity $target]
+        puts $targets_file [join [concat $context [list $clock] \
+            [dict get $identity fields]] "\t"]
+        set key [dict get $identity key]
+        if {[dict exists $target_identities $key]} {
+            error "Ambiguous SDRAM clock target identity: $key"
+        }
+        dict set target_identities $key [dict get $identity signature]
+    }
+    if {[dict size $target_identities] == 0} {
+        error "SDRAM clock has no physical target: $clock"
+    }
+    set signatures {}
+    foreach key [lsort [dict keys $target_identities]] {
+        lappend signatures [dict get $target_identities $key]
+    }
+    return [dict create name [lindex $properties 0] \
+        signature [concat $properties [list $signatures]]]
+}
+
 proc classic_sdram_output_evidence {report_dir} {
     set completion [file join $report_dir sdram-output-complete.tsv]
     file delete -force $completion
@@ -70,18 +112,6 @@ proc classic_sdram_output_evidence {report_dir} {
     set fast_name {emu|pll|pll_inst|altera_pll_i|cyclonev_pll|counter[0].output_counter|divclk}
     set slow_clocks [get_clocks $slow_name]
     set fast_clocks [get_clocks $fast_name]
-    set clock_ids {}
-    foreach role {slow fast} {
-        set count 0
-        foreach_in_collection clock [set ${role}_clocks] {
-            if {[get_clock_info -name $clock] ne [set ${role}_name]} {
-                error "Unexpected SDRAM $role clock object"
-            }
-            dict set clock_ids $role $clock
-            incr count
-        }
-        if {$count != 1} { error "SDRAM audit needs one $role clock" }
-    }
     set outputs [get_registers -nowarn {*|sd_addr[*] *|sd_ba[*]}]
     set endpoints {}
     set identities {}
@@ -136,8 +166,28 @@ proc classic_sdram_output_evidence {report_dir} {
     puts $paths_file "query\tcheck\tendpoint_id\tendpoint_name\tselected_register_id\tsource_clock_id\tsource_clock_name\tdestination_clock_id\tdestination_clock_name\tsource_inverted\tdestination_inverted\tsetup_start\tsetup_end\thold_start\thold_end\tclock_relationship\tlaunch_time\tlatch_time\tslack_ns"
     set missing_file [open [file join $report_dir sdram-output-absent.tsv] w]
     puts $missing_file "query\tcheck\tendpoint_id\tendpoint_name\treason"
+    set clocks_file [open [file join $report_dir sdram-output-clocks.tsv] w]
+    puts $clocks_file "query\tcheck\tendpoint_id\trole\tselected_clock_id\tclock_id\tclock_name\tperiod_ns\twaveform\tmaster_clock\tmultiply_by\tdivide_by\ttarget_count"
+    set targets_file [open [file join $report_dir sdram-output-clock-targets.tsv] w]
+    puts $targets_file "query\tcheck\tendpoint_id\trole\tselected_clock_id\tclock_id\t$identity_header"
     set observations {}
     set failed [catch {
+        set clock_ids {}
+        set clock_identities {}
+        foreach role {slow fast} {
+            set count 0
+            foreach_in_collection clock [set ${role}_clocks] {
+                set identity [classic_sdram_clock_identity $clock \
+                    [list selected {} {} $role $clock] $clocks_file $targets_file]
+                if {[dict get $identity name] ne [set ${role}_name]} {
+                    error "Unexpected SDRAM $role clock object"
+                }
+                dict set clock_ids $role $clock
+                dict set clock_identities $role $identity
+                incr count
+            }
+            if {$count != 1} { error "SDRAM audit needs one $role clock" }
+        }
         foreach query {all slow} {
             foreach check {setup hold} {
                 if {$query eq "all"} {
@@ -179,6 +229,20 @@ proc classic_sdram_output_evidence {report_dir} {
                         if {[regexp {[\t\r\n]} $field]} { error "Invalid SDRAM TSV field" }
                     }
                     puts $paths_file [join $fields "\t"]
+                    set from_identity {}
+                    set to_identity {}
+                    if {$from ne ""} {
+                        set selected_from {}
+                        if {$query eq "slow"} { set selected_from [dict get $clock_ids slow] }
+                        set from_identity [classic_sdram_clock_identity $from \
+                            [list $query $check $node source $selected_from] \
+                            $clocks_file $targets_file]
+                    }
+                    if {$to ne ""} {
+                        set to_identity [classic_sdram_clock_identity $to \
+                            [list $query $check $node destination [dict get $clock_ids fast]] \
+                            $clocks_file $targets_file]
+                    }
                     # Record the observed fields before rejecting a future
                     # object/API mismatch, so the failure remains diagnosable.
                     if {$selected eq "" || [dict exists $seen $selected] ||
@@ -186,10 +250,12 @@ proc classic_sdram_output_evidence {report_dir} {
                         error "Unexpected, repeated or inconsistent SDRAM path identity $node: $key"
                     }
                     dict set seen $selected 1
-                    if {$to ne [dict get $clock_ids fast] || $to_inverted != 0} {
+                    if {$to_identity eq {} || $to_inverted != 0 ||
+                        [dict get $to_identity signature] ne [dict get $clock_identities fast signature]} {
                         error "SDRAM output is not driven by the positive fast clock"
                     }
-                    if {$query eq "slow" && ($from ne [dict get $clock_ids slow] ||
+                    if {$query eq "slow" && ($from_identity eq {} ||
+                        [dict get $from_identity signature] ne [dict get $clock_identities slow signature] ||
                         $from_inverted != 0 || $ss != 1 || $hs != 0 ||
                         $se != $expected_setup || $he != $expected_hold)} {
                         error "SDRAM slow-path multicycle readback disagrees with $mode"
@@ -216,6 +282,8 @@ proc classic_sdram_output_evidence {report_dir} {
     close $paths_file
     close $aliases_file
     close $missing_file
+    close $clocks_file
+    close $targets_file
     if {$failed} { error $message }
     set channel [open $completion w]
     puts $channel "schema\t1"

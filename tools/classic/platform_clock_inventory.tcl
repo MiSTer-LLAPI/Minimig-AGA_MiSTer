@@ -25,6 +25,8 @@
 #   tcl_pkg_sdc_ext_ver_1.0_cmd_get_registers.htm
 #   tcl_pkg_sdc_ver_1.5_cmd_get_cells.htm           (-hierarchical)
 #   tcl_pkg_sdc_ver_1.5_cmd_get_pins.htm            (-compatibility_mode)
+#   tcl_pkg_misc_ver_1.0_cmd_escape_brackets.htm    (natural bus names)
+#   tcl_pkg_misc_ver_1.0_cmd_enable_natural_bus_naming.htm
 # No get_clocks -of_objects or get_register_info -clock is available in 17.0.
 # The web 17.0 help also describes -stop_at_clocks, but the installed 17.0.2
 # Lite executable rejects it. Only its observed supported options are used.
@@ -86,12 +88,18 @@ proc ::classic_platform_clocks::canonical {name} {
     return [join $result |]
 }
 
-proc ::classic_platform_clocks::literal_pattern {name} {
-    # Character classes avoid backslash rewriting by the default TimeQuest
-    # escaping mode. Refuse an escaped HDL identifier rather than changing
-    # that global mode or guessing its interpretation.
-    if {[string first "\\" $name] >= 0} { error "Escaped identifier needs explicit review: $name" }
-    return [string map [list {*} {[*]} {?} {[?]} {[} {[[]}] $name]
+proc ::classic_platform_clocks::exact_pin_pattern {name} {
+    # Natural bus naming is enabled by default in Quartus 17. A numeric
+    # index is already literal there; changing [5] to Tcl's [[]5] is wrong.
+    # Do not change global escaping settings after loading constraints.
+    # Restrict this helper to the exact names observed in this fitted design,
+    # and still verify that the query returns precisely the intended ID.
+    if {$name eq "" || [regexp {[\\*?{}$;"\s]} $name]} {
+        error "Unsupported metacharacter in exact pin name: $name"
+    }
+    regsub -all {\[[0-9]+\]} $name {} without_indices
+    if {[regexp {[][]} $without_indices]} { error "Non-numeric bus index in exact pin name: $name" }
+    return $name
 }
 
 proc ::classic_platform_clocks::unproved {name reason} {
@@ -117,7 +125,7 @@ proc ::classic_platform_clocks::export_fanin_help {directory} {
 
 proc ::classic_platform_clocks::export_node_help {directory} {
     set channel [open [file join $directory platform-clock-node-api-help.txt] w]
-    foreach command {get_node_info get_edge_info get_registers get_pins get_fanouts} {
+    foreach command {get_node_info get_edge_info get_registers get_pins get_fanouts get_clock_info escape_brackets enable_natural_bus_naming} {
         puts $channel "Command: $command -long_help"
         puts "CLASSIC_NODE_API_HELP_BEGIN $command"
         set failed [catch {uplevel #0 [list $command -long_help]} result]
@@ -428,10 +436,11 @@ proc ::classic_platform_clocks::clock_edges {node node_name} {
 # printed name: 17.0.2 reports DDIO entity:instance names which get_registers
 # does not necessarily match. Node/edge APIs accept the actual IDs directly.
 proc ::classic_platform_clocks::singleton_pin {node name} {
-    set pattern [list [literal_pattern $name]]
+    set pattern [list [exact_pin_pattern $name]]
     set collection [get_pins -compatibility_mode -no_duplicates -nowarn $pattern]
     set ids {}
     foreach_in_collection member $collection { lappend ids $member }
+    row pin-queries [list $node $name $pattern [llength $ids] [join $ids {;}]]
     if {[llength $ids] != 1 || [lindex $ids 0] ne $node} {
         error "Full-name pin query did not identify exactly $name (ID $node): $ids"
     }
@@ -689,7 +698,7 @@ proc ::classic_platform_clocks::hps_clock_pins {cells} {
 # covered. Export all direct incoming sources, not just the known FF names,
 # and trace fabric consumers' clock inputs separately from the data paths.
 proc ::classic_platform_clocks::hps_read_data_pins {directory cells} {
-    open_report $directory hps-read-data-pins {cell_id cell_name pin_id pin_name suffix is_input is_output is_clock_pin incoming_edges direct_sources fanout_endpoints} platform
+    open_report $directory hps-read-data-pins {cell_id cell_name pin_id pin_name suffix is_input is_output is_clock_pin incoming_edges direct_sources fanout_endpoints fanout_status} platform
     open_report $directory hps-read-data-sources {pin_id pin_name edge_kinds edge_id source_id source_name source_type source_cell_id source_cell_name source_wysiwyg_type source_pin_suffix destination_id destination_name destination_type destination_cell_id destination_cell_name destination_wysiwyg_type destination_pin_suffix} platform
     open_report $directory hps-read-data-source-clocks {pin_id pin_name source_id source_name source_type clock_edges walk_scope returned_roots clock_count unmapped_roots} platform
     open_report $directory hps-read-data-fanouts {pin_id pin_name endpoint_id endpoint_name endpoint_type endpoint_cell_id endpoint_cell_name endpoint_wysiwyg_type endpoint_pin_suffix clock_edges walk_scope returned_roots clock_count unmapped_roots} platform
@@ -737,31 +746,43 @@ proc ::classic_platform_clocks::hps_read_data_pins {directory cells} {
                 $clock_edges $scope [llength [dict get $walked keys]] \
                 [llength [dict get $walked names]] [dict get $walked unmapped]]
         }
-        set endpoints {}
-        foreach_in_collection endpoint [get_fanouts [singleton_pin $pin $name]] {
-            dict set endpoints [node_key $endpoint] $endpoint
-        }
-        dict for {key endpoint} $endpoints {
-            set type [get_node_info -type $endpoint]
-            set clock_edges [llength [get_node_info -clock_edges $endpoint]]
-            set scope not_a_register
-            set root_count 0
-            set clock_count 0
-            set unmapped 0
-            if {$type eq "reg"} {
-                set scope register_clock_edges
-                set endpoint_name [get_node_info -name $endpoint]
-                set walked [clock_roots "$name -> $endpoint_name" hps_read_data_consumer $endpoint]
-                set root_count [llength [dict get $walked keys]]
-                set clock_count [llength [dict get $walked names]]
-                set unmapped [dict get $walked unmapped]
-            }
-            row hps-read-data-fanouts [concat [list $pin $name] [edge_endpoint $endpoint] \
-                [list $clock_edges $scope $root_count $clock_count $unmapped]]
+        set fanout_status complete
+        set endpoint_count -1
+        if {[catch {hps_read_data_fanouts $pin $name} result]} {
+            set fanout_status error
+            unproved $name "HPS read-data fanout export failed: $result"
+        } else {
+            set endpoint_count $result
         }
         row hps-read-data-pins [list $cell [dict get $data name] $pin $name $suffix \
-            $input $output $clock_pin [llength $incoming] [dict size $sources] [dict size $endpoints]]
+            $input $output $clock_pin [llength $incoming] [dict size $sources] $endpoint_count $fanout_status]
     }
+}
+
+proc ::classic_platform_clocks::hps_read_data_fanouts {pin name} {
+    set endpoints {}
+    foreach_in_collection endpoint [get_fanouts [singleton_pin $pin $name]] {
+        dict set endpoints [node_key $endpoint] $endpoint
+    }
+    dict for {key endpoint} $endpoints {
+        set type [get_node_info -type $endpoint]
+        set clock_edges [llength [get_node_info -clock_edges $endpoint]]
+        set scope not_a_register
+        set root_count 0
+        set clock_count 0
+        set unmapped 0
+        if {$type eq "reg"} {
+            set scope register_clock_edges
+            set endpoint_name [get_node_info -name $endpoint]
+            set walked [clock_roots "$name -> $endpoint_name" hps_read_data_consumer $endpoint]
+            set root_count [llength [dict get $walked keys]]
+            set clock_count [llength [dict get $walked names]]
+            set unmapped [dict get $walked unmapped]
+        }
+        row hps-read-data-fanouts [concat [list $pin $name] [edge_endpoint $endpoint] \
+            [list $clock_edges $scope $root_count $clock_count $unmapped]]
+    }
+    return [dict size $endpoints]
 }
 
 # Count every no_clock node before deciding whether the edge detail is small
@@ -885,6 +906,7 @@ proc ::classic_platform_clocks::collect {directory} {
     open_report $directory totals {check raw_count}
     open_report $directory cells {cell_name wysiwyg_type location buried_registers}
     open_report $directory pins {cell_name pin_name suffix is_input is_output is_clock_pin}
+    open_report $directory pin-queries {expected_id pin_name literal_query matched_count matched_ids}
     open_report $directory targets {clock_name target_name target_type target_id}
     open_report $directory nodes {check report_name node_name node_type cell_name wysiwyg_type location is_buried clock_edges role known_hps_extra}
     open_report $directory edges {node_name edge_id source_name source_type destination_name}
